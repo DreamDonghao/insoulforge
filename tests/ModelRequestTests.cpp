@@ -76,6 +76,22 @@ namespace {
         require(config.saveLLMConfig("jev", jev).has_value() && config.initialize(path.string()).has_value() &&
                   config.getLLMConfig("jev")["enabled"] == false && !config.enabledJevRoutingConfig(),
           "old client or restart reset the Jev switch");
+        jev = config.getLLMConfig("jev");
+        require(jev["proxyEnabled"] == false && jev["proxyUrl"] == "",
+          "existing model configs must default to direct connections");
+        jev["proxyEnabled"] = true;
+        require(!config.saveLLMConfig("jev", jev), "enabled proxy requires an address");
+        jev["proxyUrl"] = "https://proxy.example.com:8080";
+        require(!config.saveLLMConfig("jev", jev), "enabled proxy requires an HTTP endpoint");
+        jev["proxyUrl"] = "http://proxy.example.com:8080";
+        require(config.saveLLMConfig("jev", jev).has_value() && config.jev.proxyEnabled &&
+                  config.jev.proxyUrl == "http://proxy.example.com:8080" && !config.router.proxyEnabled,
+          "proxy can be enabled for Jev independently");
+        jev["proxyEnabled"] = false;
+        jev.erase("proxyUrl");
+        require(config.saveLLMConfig("jev", jev).has_value() && config.initialize(path.string()).has_value() &&
+                  !config.jev.proxyEnabled && config.jev.proxyUrl == "http://proxy.example.com:8080",
+          "disabling the proxy must preserve its address across restart");
         require(!config.getExecutionConfig().contains("routeWhileReplying"), "obsolete setting exposed");
         auto execution = config.getExecutionConfig();
         execution["routeWhileReplying"] = "ignored legacy value";
@@ -185,7 +201,8 @@ namespace {
         auto oldClient = settings;
         oldClient.erase("timeoutSeconds");
         oldClient.erase("maxRetries");
-        require(config.saveLLMConfig("memory", oldClient).has_value() && config.getLLMConfig("memory") == settings,
+        require(config.saveLLMConfig("memory", oldClient).has_value() && config.memory.timeoutSeconds == 600 &&
+                  config.memory.maxRetries == 2,
           "old client reset existing request settings");
         require(config.initialize(path.string()).has_value() && config.memory.timeoutSeconds == 600 &&
                   config.memory.maxRetries == 2,
@@ -396,6 +413,20 @@ namespace {
             require(!markerOnly.contains("prompt_cache_key") &&
                       markerOnly.at("messages")[1].at("content") == "insoulforge:executor:private:123456",
               "private session marker is incorrect or enabled the cache key");
+            LLMApiConfig proxyModel;
+            proxyModel.baseUrl = endpoint + "/model-proxy";
+            proxyModel.path = "/check";
+            proxyModel.timeoutSeconds = 2;
+            proxyModel.proxyUrl = "http://127.0.0.1:1";
+            auto direct = co_await LlmClient::sendModelRequest("ProxyTest", proxyModel, json::object());
+            require(direct && (*direct)->getStatusCode() == drogon::k200OK,
+              "disabled model proxy did not use the direct connection");
+            proxyModel.proxyEnabled = true;
+            proxyModel.proxyUrl = endpoint;
+            proxyModel.baseUrl = "http://model.invalid/model-proxy";
+            auto proxied = co_await LlmClient::sendModelRequest("ProxyTest", proxyModel, json::object());
+            require(proxied && (*proxied)->getStatusCode() == drogon::k200OK && (*proxied)->body() == "model.invalid",
+              "enabled model proxy did not route to the proxy with the destination Host");
             for (const auto *key: {"chat", "fallback", "status429", "status500", "status503"}) {
                 const auto response = co_await LlmClient::requestChat(
                   "test", "executor", apiFor(endpoint, key), LLMModelParams{}, messages);
@@ -492,6 +523,13 @@ int main() {
                         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".json");
     testConfiguration(path);
     drogon::app().addListener("127.0.0.1", 0).setThreadNum(1);
+    drogon::app().registerHandler("/model-proxy/check",
+      [](const drogon::HttpRequestPtr &request, std::function<void(const drogon::HttpResponsePtr &)> &&callback) {
+          auto response = drogon::HttpResponse::newHttpResponse();
+          response->setBody(request->getHeader("host"));
+          callback(response);
+      },
+      {drogon::Post});
     const auto handle = [](const drogon::HttpRequestPtr &request,
                           std::function<void(const drogon::HttpResponsePtr &)> &&callback) {
         const auto body = json::parse(request->body());

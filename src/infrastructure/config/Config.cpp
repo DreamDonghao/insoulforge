@@ -2,7 +2,11 @@
 /// @brief 全局配置管理 - 实现
 
 #include <array>
+#include <format>
 #include <limits>
+#include <stdexcept>
+
+#include <drogon/HttpClient.h>
 
 #include <infrastructure/CommonUtil.hpp>
 #include <infrastructure/config/Config.hpp>
@@ -22,7 +26,7 @@ namespace insoulforge {
                 constexpr std::array floatFields{
                   "temperature", "topP", "minConfidence", "longTermRecallThreshold", "longTermInjectThreshold"};
                 constexpr std::array stringFields{"apiKey", "baseUrl", "path", "model", "reasoningEffort",
-                  "accessToken", "oneBotTransport", "qqHttpHost", "qqWebSocketHost", "botName"};
+                  "accessToken", "oneBotTransport", "qqHttpHost", "qqWebSocketHost", "botName", "proxyUrl"};
                 constexpr std::array integerFields{"maxTokens", "contextWindowLimit", "memorySummaryTriggerCount",
                   "memorySummaryBatchSize", "memorySummaryContextCount", "conversationSummaryMaxChars",
                   "conversationSummaryMaxCount", "personMemoryEntryMaxChars", "longTermMemoryEntryMaxChars",
@@ -69,7 +73,8 @@ namespace insoulforge {
                           .type = ConfigErrorType::InvalidArgument, .message = "editPath 必须是非空字符串"});
                     }
                 } else if (key == "defaultPrivateEnabled" || key == "affinityEnabled" ||
-                           key == "promptCacheKeyEnabled" || key == "sessionMarkerEnabled" || key == "enabled") {
+                           key == "promptCacheKeyEnabled" || key == "sessionMarkerEnabled" || key == "enabled" ||
+                           key == "proxyEnabled") {
                     if (!field.is_boolean()) {
                         return std::unexpected(
                           ConfigError{.type = ConfigErrorType::InvalidArgument, .message = key + " 必须是布尔值"});
@@ -125,6 +130,8 @@ namespace insoulforge {
             apiConfig.model = trim(getStr(cfg, "model"));
             apiConfig.timeoutSeconds = getInt(cfg, "timeoutSeconds");
             apiConfig.maxRetries = getInt(cfg, "maxRetries");
+            apiConfig.proxyEnabled = getBool(cfg, "proxyEnabled");
+            apiConfig.proxyUrl = trim(getStr(cfg, "proxyUrl"));
             if (cfg.contains("reasoningEffort")) {
                 apiConfig.reasoningEffort = getStr(cfg, "reasoningEffort");
             }
@@ -150,8 +157,18 @@ namespace insoulforge {
         const auto &llm = value.at("llm");
         for (const auto *role: {"router", "executor", "executorFallback", "executorThinking", "image",
                "imageGeneration", "memory", "embedding", "jev", "asr"}) {
-            if (auto result = validateFields(llm.at(role)); !result) {
+            const auto &model = llm.at(role);
+            if (auto result = validateFields(model); !result) {
                 return result;
+            }
+            if (getBool(model, "proxyEnabled")) {
+                try {
+                    // Drogon 在构造时解析代理地址，发送请求时才建立连接。
+                    drogon::HttpClient::newHttpClientWithProxy("http://localhost", trim(getStr(model, "proxyUrl")));
+                } catch (const std::invalid_argument &) {
+                    return std::unexpected(ConfigError{.type = ConfigErrorType::InvalidArgument,
+                      .message = std::format("{} 的代理地址必须为 http://主机[:端口]", role)});
+                }
             }
         }
         const auto &asr = llm.at("asr");

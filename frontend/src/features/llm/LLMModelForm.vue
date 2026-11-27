@@ -72,6 +72,19 @@ const {errors, fieldAttrs, validateForm} = useFormValidation(() => {
       if (!['http:', 'https:'].includes(url.protocol) || !url.hostname) throw new Error()
     } catch { result[fieldId('baseUrl')] = '请输入有效的 HTTP 或 HTTPS 接口地址' }
   }
+  if (llmConfig.proxyEnabled) {
+    const address = llmConfig.proxyUrl?.trim()
+    if (!address) {
+      result[fieldId('proxyUrl')] = '请输入代理地址'
+    } else {
+      try {
+        const url = new URL(address)
+        if (!/^http:\/\/(?:[\w.-]+|\[[0-9a-f:.]+\])(?::\d+)?\/?$/i.test(address) || url.port === '0') {
+          throw new Error()
+        }
+      } catch { result[fieldId('proxyUrl')] = '请输入有效的 HTTP 代理地址，如 http://proxy.example.com:8080' }
+    }
+  }
   return result
 })
 
@@ -167,6 +180,19 @@ const saveLLMConfig = async (): Promise<void> => {
         <label :for="fieldId('model')" class="form-label">模型名称</label>
         <input v-bind="fieldAttrs(fieldId('model'))" :disabled="saving" v-model="llmConfig.model" class="form-input" placeholder="gpt-4" type="text">
         <FieldError :field="fieldId('model')" :message="errors[fieldId('model')]"/>
+      </div>
+      <div class="form-group checkbox-field">
+        <div class="checkbox-description">
+          <label :for="fieldId('proxyEnabled')" class="form-label">启用出站代理</label>
+          <p :id="fieldId('proxyEnabled') + '-hint'" class="setting-summary">关闭时直连，已填写的地址会保留。</p>
+        </div>
+        <input :id="fieldId('proxyEnabled')" v-model="llmConfig.proxyEnabled" type="checkbox" :disabled="saving" :aria-describedby="fieldId('proxyEnabled') + '-hint'">
+      </div>
+      <div v-if="llmConfig.proxyEnabled" class="form-group">
+        <label :for="fieldId('proxyUrl')" class="form-label">代理地址</label>
+        <input v-bind="fieldAttrs(fieldId('proxyUrl'), fieldId('proxyUrl') + '-hint')" v-model="llmConfig.proxyUrl" :disabled="saving" class="form-input" placeholder="http://proxy.example.com:8080" type="text" required>
+        <p :id="fieldId('proxyUrl') + '-hint'" class="form-hint">使用无需认证的 HTTP 代理。访问 HTTPS 接口时，代理须支持 CONNECT。</p>
+        <FieldError :field="fieldId('proxyUrl')" :message="errors[fieldId('proxyUrl')]"/>
       </div>
       <div v-for="field in (name === 'asr' ? requestFields.slice(0, 1) : requestFields)" :key="field.key" class="form-group numeric-field">
         <div v-if="field.help" class="field-label">

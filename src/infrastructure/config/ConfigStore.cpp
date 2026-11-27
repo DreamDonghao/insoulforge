@@ -61,16 +61,16 @@ namespace insoulforge::ConfigStore {
         }
 
         auto defaultConfig() -> json {
-            return {{"llm", {{"router", defaultChatConfig(100, 0.3, 0.9)},
-                              {"executor", defaultChatConfig(150, 0.7, 0.9, 90, 3, true)},
-                              {"executorFallback", defaultChatConfig(150, 0.7, 0.9, 90, 3, true)},
-                              {"executorThinking", defaultChatConfig(512, 0.7, 0.9)},
-                              {"image", defaultChatConfig(1024, 0.7, 0.9, 90, 0)},
-                              {"imageGeneration", defaultImageGenerationConfig()},
-                              {"memory", defaultChatConfig(4000, 0.4, 0.9, 180, 0)},
-                              {"embedding", defaultEmbeddingConfig()}, {"jev", defaultJevConfig()},
-                              {"asr", {{"apiKey", ""}, {"baseUrl", "https://api.deepseek.com"},
-                                        {"path", "/v1/tools/asr"}, {"timeoutSeconds", 90}}}}},
+            json result = {{"llm", {{"router", defaultChatConfig(100, 0.3, 0.9)},
+                                     {"executor", defaultChatConfig(150, 0.7, 0.9, 90, 3, true)},
+                                     {"executorFallback", defaultChatConfig(150, 0.7, 0.9, 90, 3, true)},
+                                     {"executorThinking", defaultChatConfig(512, 0.7, 0.9)},
+                                     {"image", defaultChatConfig(1024, 0.7, 0.9, 90, 0)},
+                                     {"imageGeneration", defaultImageGenerationConfig()},
+                                     {"memory", defaultChatConfig(4000, 0.4, 0.9, 180, 0)},
+                                     {"embedding", defaultEmbeddingConfig()}, {"jev", defaultJevConfig()},
+                                     {"asr", {{"apiKey", ""}, {"baseUrl", "https://api.deepseek.com"},
+                                               {"path", "/v1/tools/asr"}, {"timeoutSeconds", 90}}}}},
               {"qq",
                 {{"accessToken", ""}, {"selfQQNumber", 0}, {"oneBotImplementation", "napcat"},
                   {"oneBotTransport", "websocket"}, {"qqHttpHost", "http://127.0.0.1:3000"},
@@ -89,6 +89,11 @@ namespace insoulforge::ConfigStore {
                               {"mcpToolPageSize", 10}, {"mcpMaxToolsPerEnable", 4}, {"mcpMaxToolsPerReply", 12}}},
               {"activities", {{"token", ""}, {"servers", json::array()}}}, {"builtinTools", json::object()},
               {"mcp", {{"servers", json::array()}}}};
+            for (auto &model: result["llm"]) {
+                model["proxyEnabled"] = false;
+                model["proxyUrl"] = "";
+            }
+            return result;
         }
 
         auto validToolRounds(const json &value) -> bool {
@@ -159,8 +164,8 @@ namespace insoulforge::ConfigStore {
                 // 显式填写的严格校验字段不能悄悄修复错误类型。
                 if (value != config.end() &&
                     (key == "personCompressionTriggerTokens" || key == "personCompressionTargetTokens" ||
-                      key == "timeoutSeconds" || key == "maxRetries" || key == "affinityEnabled" ||
-                      key == "jevWindowSize" || key == "conversationSummaryMaxChars" ||
+                      key == "timeoutSeconds" || key == "maxRetries" || key == "proxyEnabled" || key == "proxyUrl" ||
+                      key == "affinityEnabled" || key == "jevWindowSize" || key == "conversationSummaryMaxChars" ||
                       key == "conversationSummaryMaxCount" || key == "personMemoryEntryMaxChars" ||
                       key == "longTermMemoryEntryMaxChars" || key == "personProfileEntryMaxChars" ||
                       key == "personProfileMaxChars" || key == "personRelationshipEntryMaxChars" ||
@@ -336,7 +341,7 @@ namespace insoulforge::ConfigStore {
         json llm = getSection("llm");
         json persistedConfig = config;
         persistedConfig.erase("name");
-        for (const auto *key: {"timeoutSeconds", "maxRetries"}) {
+        for (const auto *key: {"timeoutSeconds", "maxRetries", "proxyEnabled", "proxyUrl"}) {
             if (!persistedConfig.contains(key) && atOrNull(llm, name.c_str()).contains(key)) {
                 persistedConfig[key] = llm[name][key];
             }

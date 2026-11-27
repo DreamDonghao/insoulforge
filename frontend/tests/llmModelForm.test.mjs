@@ -105,6 +105,30 @@ test('API key visibility stays masked by default and toggles without changing th
   } finally { view.dispose() }
 })
 
+test('model proxy is opt-in and retains the address when disabled', async () => {
+  const view = form('jev', {proxyEnabled: false, proxyUrl: ''})
+  const previousDocument = globalThis.document
+  globalThis.document = {getElementById: () => null}
+  try {
+    assert.ok((await view.html()).includes('启用出站代理'))
+    assert.equal((await view.html()).includes('id="model-jev-proxyUrl"'), false)
+    view.state.llmConfig.proxyEnabled = true
+    await view.state.saveLLMConfig()
+    assert.equal(view.requests.length, 0)
+    assert.equal(view.state.errors['model-jev-proxyUrl'], '请输入代理地址')
+    view.state.llmConfig.proxyUrl = 'http://proxy.example.com:8080'
+    await view.state.saveLLMConfig()
+    assert.equal(view.requests[0].body.proxyEnabled, true)
+    view.state.llmConfig.proxyEnabled = false
+    await view.state.saveLLMConfig()
+    assert.equal(view.requests[1].body.proxyEnabled, false)
+    assert.equal(view.requests[1].body.proxyUrl, 'http://proxy.example.com:8080')
+  } finally {
+    globalThis.document = previousDocument
+    view.dispose()
+  }
+})
+
 test('all model forms show and save independent request timeout and retry settings', async () => {
   for (const name of ['router', 'executor', 'executorFallback', 'executorThinking', 'image',
     'memory', 'imageGeneration', 'embedding', 'jev']) {

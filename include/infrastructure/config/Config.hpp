@@ -24,6 +24,8 @@ namespace insoulforge {
         std::string reasoningEffort; // 原样发送 reasoning_effort，由服务端校验模型支持的取值；空串表示不发送
         i32 timeoutSeconds = 90; // 单次请求超时，不发送给模型服务
         i32 maxRetries = 0; // 首次请求之外的重试次数
+        bool proxyEnabled = false;
+        std::string proxyUrl;
     };
 
     /// @brief 单次 Jev 路由使用的请求配置与决策阈值。

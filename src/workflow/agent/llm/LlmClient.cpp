@@ -2,6 +2,7 @@
 /// @brief API 客户端 - 实现
 
 #include <format>
+#include <optional>
 
 #include <admin/events/WebSocketManager.hpp>
 #include <infrastructure/NumericTypes.hpp>
@@ -143,12 +144,13 @@ namespace insoulforge {
         auto sendModelRequest(std::string label, LLMApiConfig api, json body, const std::optional<SessionId> sessionId,
           const bool traceResponse, std::shared_ptr<MaintenanceRequestControl> control)
           -> drogon::Task<std::expected<drogon::HttpResponsePtr, std::string>> {
+            const auto proxyUrl = api.proxyEnabled ? std::optional{api.proxyUrl} : std::nullopt;
             for (i32 attempt = 0;; ++attempt) {
                 if (control && control->isCancelled()) {
                     co_return std::unexpected("模型请求已取消");
                 }
                 auto response = co_await HttpUtil::send(label, api.baseUrl, api.path, drogon::Post, body, api.apiKey,
-                  api.timeoutSeconds, sessionId, traceResponse);
+                  api.timeoutSeconds, sessionId, traceResponse, proxyUrl);
                 if (control && control->isCancelled()) {
                     co_return std::unexpected("模型请求已取消");
                 }

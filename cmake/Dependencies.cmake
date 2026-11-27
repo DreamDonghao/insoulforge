@@ -91,7 +91,7 @@ if(UNIX)
     target_link_libraries(lua PRIVATE m ${CMAKE_DL_LIBS})
 endif()
 
-# Drogon 1.9.14 及其依赖。
+# Drogon 及其依赖。
 
 # JsonCpp 1.9.8，用于 Drogon 的 JSON 接口。
 FetchContent_Declare(jsoncpp
@@ -123,7 +123,7 @@ find_package(OpenSSL REQUIRED COMPONENTS SSL)
 FetchContent_Declare(drogon
     EXCLUDE_FROM_ALL
     GIT_REPOSITORY https://github.com/drogonframework/drogon.git
-    GIT_TAG 3aae769cc405cf5abb9d477675c6430924f02c7c # v1.9.14
+    GIT_TAG 1aa495928435cfa66760cfe778f7d8d6dc32ccfb # HttpClient 客户端代理支持（#2678）
     GIT_SUBMODULES trantor
     GIT_PROGRESS TRUE
     TLS_VERIFY TRUE

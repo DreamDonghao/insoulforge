@@ -24,6 +24,8 @@ export interface LLMConfig {
     sessionMarkerEnabled?: boolean
     reasoningEffort: string
     timeoutSeconds?: number
+    proxyEnabled?: boolean
+    proxyUrl?: string
     maxRetries?: number
     minConfidence?: number
     enabled?: boolean

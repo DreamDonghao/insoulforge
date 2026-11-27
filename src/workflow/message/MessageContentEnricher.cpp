@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <format>
+#include <optional>
 #include <string_view>
 
 #include <infrastructure/CommonUtil.hpp>
@@ -140,6 +141,8 @@ namespace insoulforge::MessageContentEnricher {
         const auto baseUrl = trim(getStr(config, "baseUrl"));
         const auto path = trim(getStr(config, "path"));
         const auto timeout = getInt(config, "timeoutSeconds", 90);
+        const auto proxyUrl =
+          getBool(config, "proxyEnabled") ? std::optional{trim(getStr(config, "proxyUrl"))} : std::nullopt;
         for (auto &segment: message["segments"]) {
             if (getStr(segment, "type") != "audio") {
                 continue;
@@ -163,7 +166,8 @@ namespace insoulforge::MessageContentEnricher {
                 Logger::warn(sessionId, "ASR", "未取得符合要求的 WAV 语音");
                 continue;
             }
-            const auto response = co_await HttpUtil::uploadWav(baseUrl, path, std::move(*wav), apiKey, timeout);
+            const auto response =
+              co_await HttpUtil::uploadWav(baseUrl, path, std::move(*wav), apiKey, timeout, proxyUrl);
             json result;
             if (!response || response->getStatusCode() != drogon::k200OK || !tryParseJson(response->body(), result)) {
                 Logger::warn(sessionId, "ASR", "语音识别请求失败");

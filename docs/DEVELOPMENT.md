@@ -27,7 +27,7 @@ nlohmann/json 通过 `FetchContent` 下载 GitHub 上的 3.12.0 发布包，校�
 
 JsonCpp 1.9.8 通过 `FetchContent` 从 GitHub 下载固定提交的源码并校验 SHA-256。CMake 将 Drogon 的 JsonCpp 查找重定向到该源码构建的静态库。离线构建可通过 `-DFETCHCONTENT_SOURCE_DIR_JSONCPP=/path/to/jsoncpp` 指定对应源码。
 
-Drogon 1.9.14 由项目的 `FetchContent` 按固定 Git commit 获取，Trantor 使用该提交记录的子模块版本。本地和 Docker 使用同一套构建选项。CMake 配置时会检查 Trantor 是否选用了 c-ares 异步 DNS。离线构建可通过 `-DFETCHCONTENT_SOURCE_DIR_DROGON=/path/to/drogon` 指定已初始化 Trantor 子模块的对应源码。
+Drogon 由项目的 `FetchContent` 按固定 Git commit 获取，当前提交包含 HttpClient 的出站 HTTP 代理支持。Trantor 使用该提交记录的子模块版本。本地和 Docker 使用同一套构建选项。CMake 配置时会检查 Trantor 是否选用了 c-ares 异步 DNS。离线构建可通过 `-DFETCHCONTENT_SOURCE_DIR_DROGON=/path/to/drogon` 指定已初始化 Trantor 子模块的对应源码。
 
 Lua 5.4.9 通过 `FetchContent` 下载 [Lua 官网](https://www.lua.org/ftp/)的正式源码包，校验官方 SHA-256，并静态链接供自定义工具在进程内执行。离线构建可通过 `-DFETCHCONTENT_SOURCE_DIR_LUA=/path/to/lua-5.4.9` 指定解压后的源码目录。
 
@@ -355,11 +355,15 @@ MessageService → OneBot API
 
 `HttpUtil::send` 返回 `std::expected<HttpResponsePtr, std::string>`：网络、地址或超时失败在 `error()` 中，收到的 HTTP 4xx/5xx 仍是有效响应，由调用方检查状态码。调试记录保持原有脱敏规则；对模型只回传必要、限长的错误详情。
 
-所有模型 POST 请求使用 `LlmClient::sendModelRequest`，从 `LLMApiConfig` 快照读取 `timeoutSeconds`（1～3600 秒）和
+模型 JSON 请求使用 `LlmClient::sendModelRequest`，从 `LLMApiConfig` 快照读取 `timeoutSeconds`（1～3600 秒）和
 `maxRetries`（0～10 次，不含首次请求）。仅网络失败和 HTTP 429/500/503 重试，间隔 1 秒；业务响应校验、用量记录仍由调用方负责。
 旧配置补齐各角色原有默认值，保存时严格校验并热更新；旧客户端未传这两个字段时保留已保存的值。
 每次逻辑请求固定地址、身份、超时、重试次数及请求体，重试期间不切换配置。维护请求取消后不再重试，并丢弃迟到响应。
 图片生成和编辑共用其角色设置及响应脱敏规则；图片下载、MCP 与 OneBot 请求不使用这些参数。
+
+每个模型用 `proxyEnabled` 和 `proxyUrl` 配置出站 HTTP 代理，语音识别的 WAV 上传也支持。旧配置补齐为关闭，
+更新时省略字段会保留已保存的值。启用后校验代理地址，通过 Drogon 创建代理客户端。HTTPS 上游使用 CONNECT，
+保留 TLS 证书校验。请求及其重试使用同一份配置，代理连接失败按该模型的请求失败处理。
 
 此管理器与 `TaskScheduler`（到点触发）及 `MemoryMaintenanceCoordinator`（聊天记忆与好感度维护）用途不同。每个会话仅有一个
 运行中的耗时任务，不同会话可以并行；正常退出时 `main` 在 `MessageList` 落库前调用 `stop()` 记录中断，但不会等待处理器

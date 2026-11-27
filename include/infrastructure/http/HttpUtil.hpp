@@ -30,11 +30,13 @@ namespace insoulforge::HttpUtil {
     /// @param timeout 超时秒数
     /// @param sessionId 关联的会话 ID；缺省时视为全局请求
     /// @param traceResponse 是否保留原始响应体；为 false 时只记录脱敏后的 JSON 响应
+    /// @param proxyUrl 已启用的出站 HTTP 代理地址；缺省时直连
     /// @return 成功时为 HTTP 响应（含 4xx/5xx），建连或发送失败时为错误说明
     auto send(std::string_view tag, std::string baseUrl, std::string path, drogon::HttpMethod method, json body,
       std::string bearerToken, f64 timeout, std::optional<SessionId> sessionId = std::nullopt,
-      bool traceResponse = true) -> drogon::Task<std::expected<drogon::HttpResponsePtr, std::string>>;
+      bool traceResponse = true, std::optional<std::string> proxyUrl = std::nullopt)
+      -> drogon::Task<std::expected<drogon::HttpResponsePtr, std::string>>;
     /// @brief 发送内存中的 WAV 文件，避免将上传内容或响应体写入请求调试记录。
-    auto uploadWav(std::string baseUrl, std::string path, std::string bytes, std::string bearerToken, f64 timeout)
-      -> drogon::Task<drogon::HttpResponsePtr>;
+    auto uploadWav(std::string baseUrl, std::string path, std::string bytes, std::string bearerToken, f64 timeout,
+      std::optional<std::string> proxyUrl = std::nullopt) -> drogon::Task<drogon::HttpResponsePtr>;
 } // namespace insoulforge::HttpUtil

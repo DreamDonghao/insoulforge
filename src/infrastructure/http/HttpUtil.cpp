@@ -38,8 +38,9 @@ namespace insoulforge::HttpUtil {
         }
 
         auto truncate(std::string s, const size_t max) -> std::string {
-            if (s.size() <= max)
+            if (s.size() <= max) {
                 return s;
+            }
             return s.substr(0, max) + "…(截断)";
         }
 
@@ -49,12 +50,14 @@ namespace insoulforge::HttpUtil {
         ///          https://api.example.com 和 /v1/chat/completions。
         void normalizeTarget(std::string &baseUrl, std::string &path) {
             const size_t schemeEnd = baseUrl.find("://");
-            if (schemeEnd == std::string::npos)
+            if (schemeEnd == std::string::npos) {
                 return;
+            }
 
             const size_t prefixStart = baseUrl.find('/', schemeEnd + 3);
-            if (prefixStart == std::string::npos)
+            if (prefixStart == std::string::npos) {
                 return;
+            }
 
             std::string prefix = baseUrl.substr(prefixStart);
             baseUrl.erase(prefixStart);
@@ -62,11 +65,21 @@ namespace insoulforge::HttpUtil {
                 path = std::move(prefix);
                 return;
             }
-            if (path.front() != '/')
+            if (path.front() != '/') {
                 path.insert(path.begin(), '/');
-            while (prefix.size() > 1 && prefix.back() == '/')
+            }
+            while (prefix.size() > 1 && prefix.back() == '/') {
                 prefix.pop_back();
+            }
             path = prefix == "/" ? std::move(path) : std::move(prefix) + path;
+        }
+
+        auto makeClient(const std::string &baseUrl, const std::optional<std::string> &proxyUrl)
+          -> drogon::HttpClientPtr {
+            if (proxyUrl) {
+                return drogon::HttpClient::newHttpClientWithProxy(baseUrl, *proxyUrl);
+            }
+            return drogon::HttpClient::newHttpClient(baseUrl);
         }
     } // namespace
 
@@ -103,12 +116,13 @@ namespace insoulforge::HttpUtil {
 
     auto send(const std::string_view tag, std::string baseUrl, std::string path, const drogon::HttpMethod method,
       json body, std::string bearerToken, const f64 timeout, std::optional<SessionId> sessionId,
-      const bool traceResponse) -> drogon::Task<std::expected<drogon::HttpResponsePtr, std::string>> {
+      const bool traceResponse, std::optional<std::string> proxyUrl)
+      -> drogon::Task<std::expected<drogon::HttpResponsePtr, std::string>> {
         normalizeTarget(baseUrl, path);
         // 实际请求保留原始 JSON；调试记录只省略其中的图片数据。
         auto bodyText = body.is_null() ? std::string{} : dumpJson(body);
-        const bool containsImageData =
-          body.contains("base64") || bodyText.find(";base64,") != std::string::npos || bodyText.find("base64://") != std::string::npos;
+        const bool containsImageData = body.contains("base64") || bodyText.find(";base64,") != std::string::npos ||
+                                       bodyText.find("base64://") != std::string::npos;
         const auto traceBodyText = containsImageData ? dumpJson(redactImagePayloads(body)) : bodyText;
         const auto bodyLog = truncate(traceBodyText, kBodyLogMax);
 
@@ -121,7 +135,7 @@ namespace insoulforge::HttpUtil {
 
         drogon::HttpClientPtr client;
         try {
-            client = drogon::HttpClient::newHttpClient(baseUrl);
+            client = makeClient(baseUrl, proxyUrl);
         } catch (const std::exception &e) {
             Logger::error(sessionId, tag,
               std::format(
@@ -181,14 +195,14 @@ namespace insoulforge::HttpUtil {
 
         co_return resp;
     }
-    auto uploadWav(std::string baseUrl, std::string path, std::string bytes, std::string bearerToken, const f64 timeout)
-      -> drogon::Task<drogon::HttpResponsePtr> {
+    auto uploadWav(std::string baseUrl, std::string path, std::string bytes, std::string bearerToken, const f64 timeout,
+      std::optional<std::string> proxyUrl) -> drogon::Task<drogon::HttpResponsePtr> {
         normalizeTarget(baseUrl, path);
         if (!path.starts_with('/')) {
             path.insert(path.begin(), '/');
         }
         try {
-            const auto client = drogon::HttpClient::newHttpClient(baseUrl);
+            const auto client = makeClient(baseUrl, proxyUrl);
             const auto request = drogon::HttpRequest::newFileUploadRequest(
               {drogon::UploadFile(bytes.data(), bytes.size(), "voice.wav", "file", drogon::CT_AUDIO_WAVE)});
             request->setPath(path);
