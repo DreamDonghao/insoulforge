@@ -1,7 +1,9 @@
 /// @file Config.cpp
 /// @brief 全局配置管理 - 实现
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <format>
 #include <limits>
 #include <stdexcept>
@@ -15,6 +17,8 @@
 
 namespace insoulforge {
     namespace {
+        constexpr std::array kLlmRoles{"routerLlm", "routerJev", "executor", "executorThinking", "image", "asr",
+          "imageGeneration", "memory", "embedding"};
 
         /// @brief 检查已知字段，避免类型转换静默截断小数、溢出或使用空字符串。
         auto validateFields(const json &value) -> std::expected<void, ConfigError> {
@@ -32,7 +36,7 @@ namespace insoulforge {
                   "conversationSummaryMaxCount", "personMemoryEntryMaxChars", "longTermMemoryEntryMaxChars",
                   "personProfileEntryMaxChars", "personProfileMaxChars", "personRelationshipEntryMaxChars",
                   "personRelationshipMaxChars", "personInteractionEntryMaxChars", "personInteractionMaxChars",
-                  "jevWindowSize", "maxToolRounds", "sharedConversationMessageCount", "timeoutSeconds", "maxRetries",
+                  "routerWindowSize", "maxToolRounds", "sharedConversationMessageCount", "timeoutSeconds", "maxRetries",
                   "personCompressionTriggerTokens", "personCompressionTargetTokens"};
                 if (std::ranges::find(integerFields, key) != integerFields.end()) {
                     if (!field.is_number_integer() ||
@@ -47,7 +51,7 @@ namespace insoulforge {
                           field < 0) ||
                         (key == "timeoutSeconds" && (field < 1 || field > 3600)) ||
                         (key == "maxRetries" && (field < 0 || field > 10)) ||
-                        ((key == "jevWindowSize" || key == "conversationSummaryMaxChars" ||
+                        ((key == "routerWindowSize" || key == "conversationSummaryMaxChars" ||
                            key == "conversationSummaryMaxCount" || key == "personMemoryEntryMaxChars" ||
                            key == "longTermMemoryEntryMaxChars" || key == "personProfileEntryMaxChars" ||
                            key == "personProfileMaxChars" || key == "personRelationshipEntryMaxChars" ||
@@ -74,7 +78,7 @@ namespace insoulforge {
                     }
                 } else if (key == "defaultPrivateEnabled" || key == "affinityEnabled" ||
                            key == "promptCacheKeyEnabled" || key == "sessionMarkerEnabled" || key == "enabled" ||
-                           key == "proxyEnabled") {
+                           key == "routerJevEnabled" || key == "proxyEnabled") {
                     if (!field.is_boolean()) {
                         return std::unexpected(
                           ConfigError{.type = ConfigErrorType::InvalidArgument, .message = key + " 必须是布尔值"});
@@ -112,18 +116,8 @@ namespace insoulforge {
             }
             return {};
         }
-        /// @brief 从已经校验的模型配置 JSON 加载单个角色。
-        /// @param llm 已校验的完整模型配置对象。
-        /// @param name 配置名（router/executor/executorThinking/image/memory 等）
-        /// @param apiConfig 输出的 API 配置
-        /// @param modelParams 模型参数（可为 nullptr，表示不加载）
-        void loadLLMConfig(const json &llm, const std::string_view name, LLMApiConfig &apiConfig,
-          LLMModelParams *modelParams = nullptr) {
-            const auto &cfg = llm.at(std::string(name));
-            if (cfg.is_null()) {
-                return;
-            }
 
+        void loadApiFields(const json &cfg, LLMApiConfig &apiConfig) {
             apiConfig.apiKey = trim(getStr(cfg, "apiKey"));
             apiConfig.baseUrl = trim(getStr(cfg, "baseUrl"));
             apiConfig.path = trim(getStr(cfg, "path"));
@@ -135,15 +129,22 @@ namespace insoulforge {
             if (cfg.contains("reasoningEffort")) {
                 apiConfig.reasoningEffort = getStr(cfg, "reasoningEffort");
             }
+        }
 
-            if (modelParams) {
-                modelParams->maxTokens = getInt(cfg, "maxTokens");
-                modelParams->temperature = getDouble(cfg, "temperature");
-                modelParams->topP = getDouble(cfg, "topP");
-                const bool isReplyModel = name == "executor" || name == "executorFallback";
-                modelParams->promptCacheKeyEnabled = isReplyModel && getBool(cfg, "promptCacheKeyEnabled", false);
-                modelParams->sessionMarkerEnabled = isReplyModel && getBool(cfg, "sessionMarkerEnabled", false);
+        auto loadChatList(const json &list, const bool isReplyModel) -> std::vector<ChatModelConfig> {
+            std::vector<ChatModelConfig> result;
+            result.reserve(list.size());
+            for (const auto &cfg: list) {
+                ChatModelConfig item;
+                loadApiFields(cfg, item.api);
+                item.params.maxTokens = getInt(cfg, "maxTokens");
+                item.params.temperature = getDouble(cfg, "temperature");
+                item.params.topP = getDouble(cfg, "topP");
+                item.params.promptCacheKeyEnabled = isReplyModel && getBool(cfg, "promptCacheKeyEnabled", false);
+                item.params.sessionMarkerEnabled = isReplyModel && getBool(cfg, "sessionMarkerEnabled", false);
+                result.push_back(std::move(item));
             }
+            return result;
         }
     } // namespace
 
@@ -152,32 +153,43 @@ namespace insoulforge {
         return config;
     }
 
-
     auto Config::loadValues(const json &value) -> std::expected<void, ConfigError> {
         const auto &llm = value.at("llm");
-        for (const auto *role: {"router", "executor", "executorFallback", "executorThinking", "image",
-               "imageGeneration", "memory", "embedding", "jev", "asr"}) {
-            const auto &model = llm.at(role);
-            if (auto result = validateFields(model); !result) {
-                return result;
-            }
-            if (getBool(model, "proxyEnabled")) {
-                try {
-                    // Drogon 在构造时解析代理地址，发送请求时才建立连接。
-                    drogon::HttpClient::newHttpClientWithProxy("http://localhost", trim(getStr(model, "proxyUrl")));
-                } catch (const std::invalid_argument &) {
-                    return std::unexpected(ConfigError{.type = ConfigErrorType::InvalidArgument,
-                      .message = std::format("{} 的代理地址必须为 http://主机[:端口]", role)});
-                }
-            }
+        if (!llm.is_object()) {
+            return std::unexpected(
+              ConfigError{.type = ConfigErrorType::InvalidArgument, .message = "llm 配置必须是 JSON 对象"});
         }
-        const auto &asr = llm.at("asr");
-        if (!trim(getStr(asr, "apiKey")).empty()) {
-            const auto url = trim(getStr(asr, "baseUrl"));
-            const auto path = trim(getStr(asr, "path"));
-            if ((!url.starts_with("https://") && !url.starts_with("http://")) || path.empty()) {
-                return std::unexpected(ConfigError{
-                  .type = ConfigErrorType::InvalidArgument, .message = "语音识别需要 HTTP(S) 接口地址和请求路径"});
+        if (llm.contains("routerJevEnabled") && !llm.at("routerJevEnabled").is_boolean()) {
+            return std::unexpected(
+              ConfigError{.type = ConfigErrorType::InvalidArgument, .message = "routerJevEnabled 必须是布尔值"});
+        }
+        for (const auto *role: kLlmRoles) {
+            const auto &models = llm.at(role);
+            if (!models.is_array() || models.empty() || models.size() > kMaxModelsPerRole) {
+                return std::unexpected(ConfigError{.type = ConfigErrorType::InvalidArgument,
+                  .message = std::format("{} 必须包含 1～{} 项模型配置", role, kMaxModelsPerRole)});
+            }
+            for (const auto &model: models) {
+                if (auto result = validateFields(model); !result) {
+                    return result;
+                }
+                if (getBool(model, "proxyEnabled")) {
+                    try {
+                        // Drogon 在构造时解析代理地址，发送请求时才建立连接。
+                        drogon::HttpClient::newHttpClientWithProxy("http://localhost", trim(getStr(model, "proxyUrl")));
+                    } catch (const std::invalid_argument &) {
+                        return std::unexpected(ConfigError{.type = ConfigErrorType::InvalidArgument,
+                          .message = std::format("{} 的代理地址必须为 http://主机[:端口]", role)});
+                    }
+                }
+                if (std::string_view(role) == "asr" && !trim(getStr(model, "apiKey")).empty()) {
+                    const auto url = trim(getStr(model, "baseUrl"));
+                    const auto path = trim(getStr(model, "path"));
+                    if ((!url.starts_with("https://") && !url.starts_with("http://")) || path.empty()) {
+                        return std::unexpected(ConfigError{.type = ConfigErrorType::InvalidArgument,
+                          .message = "语音识别需要 HTTP(S) 接口地址和请求路径"});
+                    }
+                }
             }
         }
         for (const auto *section: {"qq", "memory", "execution"}) {
@@ -185,23 +197,50 @@ namespace insoulforge {
                 return result;
             }
         }
-        loadLLMConfig(llm, "router", router, &routerParams);
-        loadLLMConfig(llm, "executor", executor, &executorParams);
-        loadLLMConfig(llm, "executorFallback", executorFallback, &executorFallbackParams);
-        loadLLMConfig(llm, "executorThinking", executorThinking, &executorThinkingParams);
-        loadLLMConfig(llm, "image", image, &imageParams);
-        loadLLMConfig(llm, "imageGeneration", imageGeneration);
-        imageGeneration.apiType = getStr(llm.at("imageGeneration"), "apiType", "openrouter");
-        imageGeneration.editPath = trim(getStr(llm.at("imageGeneration"), "editPath", "/images/edits"));
-        loadLLMConfig(llm, "memory", memory, &memoryParams);
-        loadLLMConfig(llm, "embedding", embedding);
-        loadLLMConfig(llm, "jev", jev);
-        jevEnabled = getBool(llm.at("jev"), "enabled", false);
-        const f64 configuredJevConfidence = getDouble(llm.at("jev"), "minConfidence", 0.6);
-        jevMinConfidence =
-          std::isfinite(configuredJevConfidence) && configuredJevConfidence >= 0.0 && configuredJevConfidence <= 1.0
-            ? configuredJevConfidence
-            : 0.6;
+
+        routerLlm = loadChatList(llm.at("routerLlm"), false);
+        executor = loadChatList(llm.at("executor"), true);
+        executorThinking = loadChatList(llm.at("executorThinking"), false);
+        image = loadChatList(llm.at("image"), false);
+        memory = loadChatList(llm.at("memory"), false);
+
+        routerJevEnabled = getBool(llm, "routerJevEnabled", false);
+        routerJev.clear();
+        for (const auto &cfg: llm.at("routerJev")) {
+            JevModelConfig item;
+            loadApiFields(cfg, item.api);
+            const f64 confidence = getDouble(cfg, "minConfidence", 0.6);
+            item.minConfidence = std::isfinite(confidence) && confidence >= 0.0 && confidence <= 1.0 ? confidence : 0.6;
+            routerJev.push_back(std::move(item));
+        }
+
+        imageGeneration.clear();
+        for (const auto &cfg: llm.at("imageGeneration")) {
+            ImageGenerationConfig item;
+            loadApiFields(cfg, item);
+            item.apiType = getStr(cfg, "apiType", "openrouter");
+            item.editPath = trim(getStr(cfg, "editPath", "/images/edits"));
+            imageGeneration.push_back(std::move(item));
+        }
+
+        embedding.clear();
+        for (const auto &cfg: llm.at("embedding")) {
+            LLMApiConfig item;
+            loadApiFields(cfg, item);
+            embedding.push_back(std::move(item));
+        }
+
+        asr.clear();
+        for (const auto &cfg: llm.at("asr")) {
+            AsrModelConfig item;
+            item.apiKey = trim(getStr(cfg, "apiKey"));
+            item.baseUrl = trim(getStr(cfg, "baseUrl"));
+            item.path = trim(getStr(cfg, "path"));
+            item.timeoutSeconds = getInt(cfg, "timeoutSeconds", 90);
+            item.proxyEnabled = getBool(cfg, "proxyEnabled");
+            item.proxyUrl = trim(getStr(cfg, "proxyUrl"));
+            asr.push_back(std::move(item));
+        }
 
         execution.maxToolRounds.store(
           getInt(value.at("execution"), "maxToolRounds", ExecutionSettings::kDefaultMaxToolRounds),
@@ -239,7 +278,7 @@ namespace insoulforge {
               getInt(memCfg, "personInteractionEntryMaxChars", 60), std::memory_order_relaxed);
             personInteractionMaxChars.store(
               getInt(memCfg, "personInteractionMaxChars", 250), std::memory_order_relaxed);
-            jevWindowSize.store(getInt(memCfg, "jevWindowSize", 10), std::memory_order_relaxed);
+            routerWindowSize.store(getInt(memCfg, "routerWindowSize", 10), std::memory_order_relaxed);
             longTermRecallThreshold = getDouble(memCfg, "longTermRecallThreshold");
             longTermInjectThreshold = getDouble(memCfg, "longTermInjectThreshold");
             if (contextWindowLimit <= 0) {
@@ -282,10 +321,8 @@ namespace insoulforge {
         return {};
     }
 
-
     void Config::applyValues(Config &value) {
-        for (const auto *role: {"router", "executor", "executorFallback", "executorThinking", "image",
-               "imageGeneration", "memory", "embedding", "jev"}) {
+        for (const auto *role: kLlmRoles) {
             applyLLMValues(role, value);
         }
         applyQQValues(value);
@@ -297,41 +334,84 @@ namespace insoulforge {
     }
 
     void Config::applyLLMValues(const std::string_view name, Config &value) {
-        if (name == "router") {
-            router = std::move(value.router);
-            routerParams = value.routerParams;
+        if (name == "routerLlm") {
+            routerLlm = std::move(value.routerLlm);
+        } else if (name == "routerJev") {
+            routerJev = std::move(value.routerJev);
+            routerJevEnabled = value.routerJevEnabled;
         } else if (name == "executor") {
             executor = std::move(value.executor);
-            executorParams = value.executorParams;
-        } else if (name == "executorFallback") {
-            executorFallback = std::move(value.executorFallback);
-            executorFallbackParams = value.executorFallbackParams;
         } else if (name == "executorThinking") {
             executorThinking = std::move(value.executorThinking);
-            executorThinkingParams = value.executorThinkingParams;
         } else if (name == "image") {
             image = std::move(value.image);
-            imageParams = value.imageParams;
+        } else if (name == "asr") {
+            asr = std::move(value.asr);
         } else if (name == "imageGeneration") {
             imageGeneration = std::move(value.imageGeneration);
         } else if (name == "memory") {
             memory = std::move(value.memory);
-            memoryParams = value.memoryParams;
         } else if (name == "embedding") {
             embedding = std::move(value.embedding);
-        } else if (name == "jev") {
-            jev = std::move(value.jev);
-            jevEnabled = value.jevEnabled;
-            jevMinConfidence = value.jevMinConfidence;
         }
     }
 
-    auto Config::enabledJevRoutingConfig() const -> std::optional<JevRoutingConfig> {
+    auto Config::routerLlmConfigs() const -> std::vector<ChatModelConfig> {
         std::scoped_lock lock(m_updateMutex);
-        if (!jevEnabled) {
-            return std::nullopt;
+        return routerLlm;
+    }
+
+    auto Config::routerJevConfigs() const -> std::vector<JevModelConfig> {
+        std::scoped_lock lock(m_updateMutex);
+        return routerJev;
+    }
+
+    auto Config::enabledRouterJevConfigs() const -> std::vector<JevModelConfig> {
+        std::scoped_lock lock(m_updateMutex);
+        if (!routerJevEnabled) {
+            return {};
         }
-        return JevRoutingConfig{.api = jev, .minConfidence = jevMinConfidence};
+        return routerJev;
+    }
+
+    auto Config::isRouterJevEnabled() const -> bool {
+        std::scoped_lock lock(m_updateMutex);
+        return routerJevEnabled;
+    }
+
+    auto Config::executorConfigs() const -> std::vector<ChatModelConfig> {
+        std::scoped_lock lock(m_updateMutex);
+        return executor;
+    }
+
+    auto Config::executorThinkingConfigs() const -> std::vector<ChatModelConfig> {
+        std::scoped_lock lock(m_updateMutex);
+        return executorThinking;
+    }
+
+    auto Config::imageConfigs() const -> std::vector<ChatModelConfig> {
+        std::scoped_lock lock(m_updateMutex);
+        return image;
+    }
+
+    auto Config::asrConfigs() const -> std::vector<AsrModelConfig> {
+        std::scoped_lock lock(m_updateMutex);
+        return asr;
+    }
+
+    auto Config::imageGenerationConfigs() const -> std::vector<ImageGenerationConfig> {
+        std::scoped_lock lock(m_updateMutex);
+        return imageGeneration;
+    }
+
+    auto Config::memoryConfigs() const -> std::vector<ChatModelConfig> {
+        std::scoped_lock lock(m_updateMutex);
+        return memory;
+    }
+
+    auto Config::embeddingConfigs() const -> std::vector<LLMApiConfig> {
+        std::scoped_lock lock(m_updateMutex);
+        return embedding;
     }
 
     auto Config::oneBotSnapshot() const -> json {
@@ -390,7 +470,7 @@ namespace insoulforge {
           value.personInteractionEntryMaxChars.load(std::memory_order_relaxed), std::memory_order_relaxed);
         personInteractionMaxChars.store(
           value.personInteractionMaxChars.load(std::memory_order_relaxed), std::memory_order_relaxed);
-        jevWindowSize.store(value.jevWindowSize.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        routerWindowSize.store(value.routerWindowSize.load(std::memory_order_relaxed), std::memory_order_relaxed);
         longTermRecallThreshold = value.longTermRecallThreshold;
         longTermInjectThreshold = value.longTermInjectThreshold;
     }
@@ -440,8 +520,23 @@ namespace insoulforge {
 
     auto Config::saveLLMConfig(const std::string &name, const json &value) -> std::expected<void, ConfigError> {
         std::scoped_lock lock(m_updateMutex);
-        if (auto result = validateFields(value); !result) {
-            return result;
+        const json *modelsPtr = nullptr;
+        if (value.is_array()) {
+            modelsPtr = &value;
+        } else if (value.is_object()) {
+            if (auto result = validateFields(value); !result) {
+                return result;
+            }
+            if (value.contains("models") && value["models"].is_array()) {
+                modelsPtr = &value["models"];
+            }
+        }
+        if (modelsPtr) {
+            for (const auto &item: *modelsPtr) {
+                if (auto result = validateFields(item); !result) {
+                    return result;
+                }
+            }
         }
         Config next;
         return ConfigStore::saveLLMConfig(name, value, [&next](const json &stored) -> std::expected<void, ConfigError> {
@@ -482,10 +577,20 @@ namespace insoulforge {
 
     auto Config::saveMemoryConfig(const json &value) -> std::expected<void, ConfigError> {
         std::scoped_lock lock(m_updateMutex);
-        if (auto result = validateFields(value); !result) {
-            return result;
+        if (!value.is_object()) {
+            return std::unexpected(
+              ConfigError{.type = ConfigErrorType::InvalidArgument, .message = "配置必须是 JSON 对象"});
         }
         json normalized = value;
+        if (normalized.contains("jevWindowSize")) {
+            if (!normalized.contains("routerWindowSize")) {
+                normalized["routerWindowSize"] = normalized["jevWindowSize"];
+            }
+            normalized.erase("jevWindowSize");
+        }
+        if (auto result = validateFields(normalized); !result) {
+            return result;
+        }
         if (!normalized.contains("personCompressionTriggerTokens")) {
             normalized["personCompressionTriggerTokens"] =
               personCompressionTriggerTokens.load(std::memory_order_relaxed);
@@ -525,8 +630,8 @@ namespace insoulforge {
         if (!normalized.contains("personInteractionMaxChars")) {
             normalized["personInteractionMaxChars"] = personInteractionMaxChars.load(std::memory_order_relaxed);
         }
-        if (!normalized.contains("jevWindowSize")) {
-            normalized["jevWindowSize"] = jevWindowSize.load(std::memory_order_relaxed);
+        if (!normalized.contains("routerWindowSize")) {
+            normalized["routerWindowSize"] = routerWindowSize.load(std::memory_order_relaxed);
         }
         if (!normalized.contains("affinityEnabled")) {
             normalized["affinityEnabled"] = affinityEnabled.load(std::memory_order_relaxed);

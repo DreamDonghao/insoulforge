@@ -25,10 +25,14 @@ namespace insoulforge {
 
         ADD_METHOD_TO(AdminController::logout, "/admin/api/auth/logout", drogon::Post);
 
-        // LLM 配置
+        // LLM 配置与请求稳定性统计
         ADD_METHOD_TO(AdminController::getLLMConfigs, "/admin/api/llm-configs", drogon::Get);
 
         ADD_METHOD_TO(AdminController::saveLLMConfig, "/admin/api/llm-config", drogon::Post);
+
+        ADD_METHOD_TO(AdminController::getLLMRequestStats, "/admin/api/llm-request-stats", drogon::Get);
+
+        ADD_METHOD_TO(AdminController::clearLLMRequestStats, "/admin/api/llm-request-stats", drogon::Delete);
 
         // 提示词
         ADD_METHOD_TO(AdminController::getPrompts, "/admin/api/prompts", drogon::Get);
@@ -101,8 +105,7 @@ namespace insoulforge {
         ADD_METHOD_TO(AdminController::saveGroupAutoReply, "/admin/api/group/{groupId}/auto-reply", drogon::Post);
         ADD_METHOD_TO(
           AdminController::saveGroupCommandEnabled, "/admin/api/group/{groupId}/command-enabled", drogon::Post);
-        ADD_METHOD_TO(
-          AdminController::saveSessionSharing, "/admin/api/group/{groupId}/sharing", drogon::Post);
+        ADD_METHOD_TO(AdminController::saveSessionSharing, "/admin/api/group/{groupId}/sharing", drogon::Post);
         ADD_METHOD_TO(AdminController::getGroupPrompt, "/admin/api/group/{groupId}/prompt", drogon::Get);
         ADD_METHOD_TO(AdminController::saveGroupPrompt, "/admin/api/group/{groupId}/prompt", drogon::Post);
 
@@ -211,10 +214,18 @@ namespace insoulforge {
         auto getLLMConfigs(drogon::HttpRequestPtr req,
           std::function<void(const drogon::HttpResponsePtr &)> callback) const -> drogon::Task<>;
 
-        /// @brief 保存指定 LLM 配置
-        /// @param req HTTP 请求，body 包含配置 JSON
+        /// @brief 保存指定角色的 LLM 优先级数组配置
+        /// @param req HTTP 请求，body 包含 name、models 数组（以及 routerJev 的可选 enabled）
         /// @param callback HTTP 响应回调
         auto saveLLMConfig(drogon::HttpRequestPtr req,
+          std::function<void(const drogon::HttpResponsePtr &)> callback) const -> drogon::Task<>;
+
+        /// @brief 查询各模型槽位累计与近 24 小时的请求数、失败数和成功率
+        auto getLLMRequestStats(drogon::HttpRequestPtr req,
+          std::function<void(const drogon::HttpResponsePtr &)> callback) const -> drogon::Task<>;
+
+        /// @brief 手动清空指定槽位、指定角色或全局的模型请求稳定性统计
+        auto clearLLMRequestStats(drogon::HttpRequestPtr req,
           std::function<void(const drogon::HttpResponsePtr &)> callback) const -> drogon::Task<>;
 
         // ============== 提示词 ==============
@@ -249,8 +260,8 @@ namespace insoulforge {
         auto getEmojis(drogon::HttpRequestPtr req, std::function<void(const drogon::HttpResponsePtr &)> callback) const
           -> drogon::Task<>;
 
-        auto addEmoji(drogon::HttpRequestPtr req,
-          std::function<void(const drogon::HttpResponsePtr &)> callback) const -> drogon::Task<>;
+        auto addEmoji(drogon::HttpRequestPtr req, std::function<void(const drogon::HttpResponsePtr &)> callback) const
+          -> drogon::Task<>;
         auto deleteEmoji(drogon::HttpRequestPtr req,
           std::function<void(const drogon::HttpResponsePtr &)> callback) const -> drogon::Task<>;
 
@@ -346,7 +357,8 @@ namespace insoulforge {
         /// @param callback HTTP 响应回调
         /// @param userId 要移除的用户 ID。
         auto removeBlacklistEntry(drogon::HttpRequestPtr req,
-          std::function<void(const drogon::HttpResponsePtr &)> callback, const std::string &userId) const -> drogon::Task<>;
+          std::function<void(const drogon::HttpResponsePtr &)> callback, const std::string &userId) const
+          -> drogon::Task<>;
 
         // ============== 会话启用状态 ==============
 
@@ -477,19 +489,20 @@ namespace insoulforge {
           std::function<void(const drogon::HttpResponsePtr &)> callback, const std::string &sessionId) const
           -> drogon::Task<>;
 
-        auto getPeople(drogon::HttpRequestPtr req,
-          std::function<void(const drogon::HttpResponsePtr &)> callback) const -> drogon::Task<>;
-        auto getPerson(drogon::HttpRequestPtr req,
-          std::function<void(const drogon::HttpResponsePtr &)> callback, const std::string &userId) const -> drogon::Task<>;
-        auto updatePerson(drogon::HttpRequestPtr req,
-          std::function<void(const drogon::HttpResponsePtr &)> callback, const std::string &userId) const -> drogon::Task<>;
+        auto getPeople(drogon::HttpRequestPtr req, std::function<void(const drogon::HttpResponsePtr &)> callback) const
+          -> drogon::Task<>;
+        auto getPerson(drogon::HttpRequestPtr req, std::function<void(const drogon::HttpResponsePtr &)> callback,
+          const std::string &userId) const -> drogon::Task<>;
+        auto updatePerson(drogon::HttpRequestPtr req, std::function<void(const drogon::HttpResponsePtr &)> callback,
+          const std::string &userId) const -> drogon::Task<>;
         /// @brief 手动压缩人物，忽略每日触发阈值。
-        auto compressPerson(drogon::HttpRequestPtr req,
-          std::function<void(const drogon::HttpResponsePtr &)> callback, const std::string &userId) const -> drogon::Task<>;
+        auto compressPerson(drogon::HttpRequestPtr req, std::function<void(const drogon::HttpResponsePtr &)> callback,
+          const std::string &userId) const -> drogon::Task<>;
         auto consolidatePerson(drogon::HttpRequestPtr req,
-          std::function<void(const drogon::HttpResponsePtr &)> callback, const std::string &userId) const -> drogon::Task<>;
-        auto deletePerson(drogon::HttpRequestPtr req,
-          std::function<void(const drogon::HttpResponsePtr &)> callback, const std::string &userId) const -> drogon::Task<>;
+          std::function<void(const drogon::HttpResponsePtr &)> callback, const std::string &userId) const
+          -> drogon::Task<>;
+        auto deletePerson(drogon::HttpRequestPtr req, std::function<void(const drogon::HttpResponsePtr &)> callback,
+          const std::string &userId) const -> drogon::Task<>;
 
         // ============== 定时任务 ==============
 

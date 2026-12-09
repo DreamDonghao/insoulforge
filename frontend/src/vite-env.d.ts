@@ -11,6 +11,17 @@ export interface QQConfig {
     defaultPrivateEnabled: boolean
 }
 
+export type LLMRoleName =
+    | 'routerLlm'
+    | 'routerJev'
+    | 'executor'
+    | 'executorThinking'
+    | 'image'
+    | 'asr'
+    | 'imageGeneration'
+    | 'memory'
+    | 'embedding'
+
 export interface LLMConfig {
     name?: string
     apiKey: string
@@ -33,6 +44,28 @@ export interface LLMConfig {
     editPath?: string
 }
 
+export interface LLMConfigsPayload {
+    routerJevEnabled: boolean
+    routerLlm: LLMConfig[]
+    routerJev: LLMConfig[]
+    executor: LLMConfig[]
+    executorThinking: LLMConfig[]
+    image: LLMConfig[]
+    asr: LLMConfig[]
+    imageGeneration: LLMConfig[]
+    memory: LLMConfig[]
+    embedding: LLMConfig[]
+}
+
+export interface ModelSlotStats {
+    totalRequests: number
+    totalFailures: number
+    totalSuccessRate: number
+    last24hRequests: number
+    last24hFailures: number
+    last24hSuccessRate: number
+}
+
 export interface MemoryConfig {
     affinityEnabled: boolean
     contextWindowLimit: number
@@ -52,7 +85,7 @@ export interface MemoryConfig {
     personRelationshipMaxChars: number
     personInteractionEntryMaxChars: number
     personInteractionMaxChars: number
-    jevWindowSize: number
+    routerWindowSize: number
     longTermRecallThreshold: number
     longTermInjectThreshold: number
 }

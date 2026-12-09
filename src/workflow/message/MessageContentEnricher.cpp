@@ -17,6 +17,7 @@
 #include <infrastructure/logging/Logger.hpp>
 #include <onebot/transport/OneBotClient.hpp>
 #include <workflow/agent/llm/LlmClient.hpp>
+#include <workflow/agent/llm/usage/ModelStatsStore.hpp>
 #include <workflow/agent/memory/LongTermMemoryStore.hpp>
 #include <workflow/message/MessageRecord.hpp>
 #include <workflow/message/image/ImageDescriptionService.hpp>
@@ -136,13 +137,12 @@ namespace insoulforge::MessageContentEnricher {
         if (!MessageRecord::hasSegmentType(message, "audio")) {
             co_return message;
         }
-        const auto config = Config::instance().getLLMConfig("asr");
-        const auto apiKey = trim(getStr(config, "apiKey"));
-        const auto baseUrl = trim(getStr(config, "baseUrl"));
-        const auto path = trim(getStr(config, "path"));
-        const auto timeout = getInt(config, "timeoutSeconds", 90);
-        const auto proxyUrl =
-          getBool(config, "proxyEnabled") ? std::optional{trim(getStr(config, "proxyUrl"))} : std::nullopt;
+        const auto asrConfigs = Config::instance().asrConfigs();
+        const bool anyApiKey =
+          std::ranges::any_of(asrConfigs, [](const AsrModelConfig &cfg) -> bool { return !cfg.apiKey.empty(); });
+        const bool anyConfigured = std::ranges::any_of(asrConfigs, [](const AsrModelConfig &cfg) -> bool {
+            return !cfg.apiKey.empty() && !cfg.baseUrl.empty() && !cfg.path.empty();
+        });
         for (auto &segment: message["segments"]) {
             if (getStr(segment, "type") != "audio") {
                 continue;
@@ -150,11 +150,11 @@ namespace insoulforge::MessageContentEnricher {
             auto file = getStr(segment, "onebot_file");
             segment.erase("onebot_file");
             segment["recognition_status"] = "skipped";
-            if (apiKey.empty()) {
+            if (!anyApiKey) {
                 continue;
             }
             segment["recognition_status"] = "failed";
-            if (file.empty() || baseUrl.empty() || path.empty()) {
+            if (file.empty() || !anyConfigured) {
                 continue;
             }
             auto wav = co_await OneBotClient::getRecordWav(std::move(file), sessionId);
@@ -166,22 +166,33 @@ namespace insoulforge::MessageContentEnricher {
                 Logger::warn(sessionId, "ASR", "未取得符合要求的 WAV 语音");
                 continue;
             }
-            const auto response =
-              co_await HttpUtil::uploadWav(baseUrl, path, std::move(*wav), apiKey, timeout, proxyUrl);
-            json result;
-            if (!response || response->getStatusCode() != drogon::k200OK || !tryParseJson(response->body(), result)) {
-                Logger::warn(sessionId, "ASR", "语音识别请求失败");
-                continue;
-            }
-            const auto transcript = atOrNull(result, "text");
-            if (transcript.is_string()) {
-                if (auto content = trim(transcript.get_ref<const std::string &>()); !content.empty()) {
-                    segment["transcript"] = std::move(content);
-                    segment["recognition_status"] = "succeeded";
+            for (size_t index = 0; index < asrConfigs.size(); ++index) {
+                const auto &cfg = asrConfigs[index];
+                if (cfg.apiKey.empty() || cfg.baseUrl.empty() || cfg.path.empty()) {
                     continue;
                 }
+                const auto proxyUrl = cfg.proxyEnabled ? std::optional{cfg.proxyUrl} : std::nullopt;
+                const auto response =
+                  co_await HttpUtil::uploadWav(cfg.baseUrl, cfg.path, *wav, cfg.apiKey, cfg.timeoutSeconds, proxyUrl);
+                json result;
+                if (!response || response->getStatusCode() != drogon::k200OK ||
+                    !tryParseJson(response->body(), result)) {
+                    ModelStatsStore::recordAttempt("asr", index, false);
+                    Logger::warn(sessionId, "ASR", std::format("模型 #{} 语音识别请求失败", index + 1));
+                    continue;
+                }
+                const auto transcript = atOrNull(result, "text");
+                if (transcript.is_string()) {
+                    if (auto content = trim(transcript.get_ref<const std::string &>()); !content.empty()) {
+                        ModelStatsStore::recordAttempt("asr", index, true);
+                        segment["transcript"] = std::move(content);
+                        segment["recognition_status"] = "succeeded";
+                        break;
+                    }
+                }
+                ModelStatsStore::recordAttempt("asr", index, false);
+                Logger::warn(sessionId, "ASR", std::format("模型 #{} 语音识别未返回文字", index + 1));
             }
-            Logger::warn(sessionId, "ASR", "语音识别未返回文字");
         }
         co_return message;
     }

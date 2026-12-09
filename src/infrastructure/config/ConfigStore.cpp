@@ -5,6 +5,7 @@
 #include <array>
 #include <format>
 #include <fstream>
+#include <string_view>
 #include <utility>
 
 #include <cassert>
@@ -15,9 +16,11 @@
 #include <infrastructure/config/ConfigStore.hpp>
 #include <infrastructure/logging/Logger.hpp>
 
-
 namespace insoulforge::ConfigStore {
     namespace {
+        constexpr std::array kLlmRoles{"routerLlm", "routerJev", "executor", "executorThinking", "image", "asr",
+          "imageGeneration", "memory", "embedding"};
+
         struct ConfigFileState {
             std::filesystem::path path;
             json content;
@@ -30,6 +33,16 @@ namespace insoulforge::ConfigStore {
             return instance;
         }
 
+        [[nodiscard]] auto isValidRoleName(const std::string_view name) -> bool {
+            return std::ranges::find(kLlmRoles, name) != kLlmRoles.end();
+        }
+
+        auto withDefaultProxy(json model) -> json {
+            model["proxyEnabled"] = false;
+            model["proxyUrl"] = "";
+            return model;
+        }
+
         auto defaultChatConfig(const i32 maxTokens, const f64 temperature, const f64 topP,
           const i32 timeoutSeconds = 90, const i32 maxRetries = 3, const bool replyModel = false) -> json {
             json result = {{"apiKey", ""}, {"baseUrl", ""}, {"path", "/chat/completions"}, {"model", ""},
@@ -39,38 +52,67 @@ namespace insoulforge::ConfigStore {
                 result["promptCacheKeyEnabled"] = false;
                 result["sessionMarkerEnabled"] = false;
             }
-            return result;
+            return withDefaultProxy(std::move(result));
         }
 
         auto defaultEmbeddingConfig() -> json {
-            return {{"apiKey", ""}, {"baseUrl", ""}, {"path", "/embeddings"}, {"model", ""}, {"timeoutSeconds", 30},
-              {"maxRetries", 0}};
+            return withDefaultProxy({{"apiKey", ""}, {"baseUrl", ""}, {"path", "/embeddings"}, {"model", ""},
+              {"timeoutSeconds", 30}, {"maxRetries", 0}});
         }
 
-        auto defaultImageGenerationConfig() -> json {
-            return {{"apiKey", ""}, {"baseUrl", "https://api.openai.com/v1"}, {"path", "/images/generations"},
-              {"model", "gpt-image-2.5-flare"}, {"apiType", "openai"}, {"editPath", "/images/edits"},
-              {"timeoutSeconds", 180}, {"maxRetries", 0}};
+        auto defaultImageGenerationConfig(const bool primary = true) -> json {
+            return withDefaultProxy({{"apiKey", ""}, {"baseUrl", primary ? "https://api.openai.com/v1" : ""},
+              {"path", "/images/generations"}, {"model", primary ? "gpt-image-2.5-flare" : ""}, {"apiType", "openai"},
+              {"editPath", "/images/edits"}, {"timeoutSeconds", 180}, {"maxRetries", 0}});
         }
 
-        /// @brief 默认使用 OpenRouter Decisions API，由用户显式启用。
-        auto defaultJevConfig() -> json {
-            return {{"enabled", false}, {"apiKey", ""}, {"baseUrl", "https://openrouter.ai/api/alpha"},
-              {"path", "/decisions"}, {"model", "~typesafe/jev-latest"}, {"minConfidence", 0.6}, {"timeoutSeconds", 10},
-              {"maxRetries", 0}};
+        /// @brief 默认使用 OpenRouter Decisions API，由用户显式启用 Router Jev。
+        auto defaultRouterJevConfig() -> json {
+            return withDefaultProxy(
+              {{"apiKey", ""}, {"baseUrl", "https://openrouter.ai/api/alpha"}, {"path", "/decisions"},
+                {"model", "~typesafe/jev-latest"}, {"minConfidence", 0.6}, {"timeoutSeconds", 10}, {"maxRetries", 0}});
+        }
+
+        auto defaultAsrConfig(const bool primary = true) -> json {
+            return withDefaultProxy({{"apiKey", ""}, {"baseUrl", primary ? "https://api.deepseek.com" : ""},
+              {"path", "/v1/tools/asr"}, {"timeoutSeconds", 90}});
+        }
+
+        auto defaultModelForRole(const std::string_view role, const size_t index) -> json {
+            const bool primary = index == 0;
+            if (role == "routerLlm") {
+                return defaultChatConfig(100, 0.3, 0.9, 90, primary ? 3 : 0);
+            }
+            if (role == "routerJev") {
+                return defaultRouterJevConfig();
+            }
+            if (role == "executor") {
+                return defaultChatConfig(150, 0.7, 0.9, 90, primary ? 3 : 0, true);
+            }
+            if (role == "executorThinking") {
+                return defaultChatConfig(512, 0.7, 0.9, 90, primary ? 3 : 0);
+            }
+            if (role == "image") {
+                return defaultChatConfig(1024, 0.7, 0.9, 90, 0);
+            }
+            if (role == "imageGeneration") {
+                return defaultImageGenerationConfig(primary);
+            }
+            if (role == "memory") {
+                return defaultChatConfig(4000, 0.4, 0.9, 180, 0);
+            }
+            if (role == "embedding") {
+                return defaultEmbeddingConfig();
+            }
+            return defaultAsrConfig(primary);
         }
 
         auto defaultConfig() -> json {
-            json result = {{"llm", {{"router", defaultChatConfig(100, 0.3, 0.9)},
-                                     {"executor", defaultChatConfig(150, 0.7, 0.9, 90, 3, true)},
-                                     {"executorFallback", defaultChatConfig(150, 0.7, 0.9, 90, 3, true)},
-                                     {"executorThinking", defaultChatConfig(512, 0.7, 0.9)},
-                                     {"image", defaultChatConfig(1024, 0.7, 0.9, 90, 0)},
-                                     {"imageGeneration", defaultImageGenerationConfig()},
-                                     {"memory", defaultChatConfig(4000, 0.4, 0.9, 180, 0)},
-                                     {"embedding", defaultEmbeddingConfig()}, {"jev", defaultJevConfig()},
-                                     {"asr", {{"apiKey", ""}, {"baseUrl", "https://api.deepseek.com"},
-                                               {"path", "/v1/tools/asr"}, {"timeoutSeconds", 90}}}}},
+            json llm = {{"routerJevEnabled", false}};
+            for (const auto *role: kLlmRoles) {
+                llm[role] = json::array({defaultModelForRole(role, 0)});
+            }
+            return {{"llm", std::move(llm)},
               {"qq",
                 {{"accessToken", ""}, {"selfQQNumber", 0}, {"oneBotImplementation", "napcat"},
                   {"oneBotTransport", "websocket"}, {"qqHttpHost", "http://127.0.0.1:3000"},
@@ -83,17 +125,12 @@ namespace insoulforge::ConfigStore {
                   {"personCompressionTriggerTokens", 0}, {"personCompressionTargetTokens", 1500},
                   {"personProfileEntryMaxChars", 50}, {"personProfileMaxChars", 300},
                   {"personRelationshipEntryMaxChars", 60}, {"personRelationshipMaxChars", 150},
-                  {"personInteractionEntryMaxChars", 60}, {"personInteractionMaxChars", 250}, {"jevWindowSize", 10},
+                  {"personInteractionEntryMaxChars", 60}, {"personInteractionMaxChars", 250}, {"routerWindowSize", 10},
                   {"longTermRecallThreshold", 0.65}, {"longTermInjectThreshold", 0.45}}},
               {"execution", {{"maxToolRounds", ExecutionSettings::kDefaultMaxToolRounds}, {"replyDelaySeconds", 0.0},
                               {"mcpToolPageSize", 10}, {"mcpMaxToolsPerEnable", 4}, {"mcpMaxToolsPerReply", 12}}},
               {"activities", {{"token", ""}, {"servers", json::array()}}}, {"builtinTools", json::object()},
               {"mcp", {{"servers", json::array()}}}};
-            for (auto &model: result["llm"]) {
-                model["proxyEnabled"] = false;
-                model["proxyUrl"] = "";
-            }
-            return result;
         }
 
         auto validToolRounds(const json &value) -> bool {
@@ -101,7 +138,7 @@ namespace insoulforge::ConfigStore {
                    value <= ExecutionSettings::kMaxToolRounds;
         }
 
-        auto validInteger(const json &value, i32 maximum) -> bool {
+        auto validInteger(const json &value, const i32 maximum) -> bool {
             return value.is_number_integer() && value >= 1 && value <= maximum;
         }
 
@@ -156,21 +193,23 @@ namespace insoulforge::ConfigStore {
             return value.type() == defaultValue.type();
         }
 
+        auto isStrictField(const std::string_view key) -> bool {
+            constexpr std::array strictKeys{"personCompressionTriggerTokens", "personCompressionTargetTokens",
+              "timeoutSeconds", "maxRetries", "proxyEnabled", "proxyUrl", "affinityEnabled", "routerWindowSize",
+              "routerJevEnabled", "conversationSummaryMaxChars", "conversationSummaryMaxCount",
+              "personMemoryEntryMaxChars", "longTermMemoryEntryMaxChars", "personProfileEntryMaxChars",
+              "personProfileMaxChars", "personRelationshipEntryMaxChars", "personRelationshipMaxChars",
+              "personInteractionEntryMaxChars", "personInteractionMaxChars"};
+            return std::ranges::find(strictKeys, key) != strictKeys.end();
+        }
+
         /// @brief 用默认结构修复缺失或类型不兼容的字段，保留未知字段以兼容后续版本。
         auto applyDefaults(json &config, const json &defaults) -> bool {
             bool changed = false;
             for (const auto &[key, defaultValue]: defaults.items()) {
                 auto value = config.find(key);
                 // 显式填写的严格校验字段不能悄悄修复错误类型。
-                if (value != config.end() &&
-                    (key == "personCompressionTriggerTokens" || key == "personCompressionTargetTokens" ||
-                      key == "timeoutSeconds" || key == "maxRetries" || key == "proxyEnabled" || key == "proxyUrl" ||
-                      key == "affinityEnabled" || key == "jevWindowSize" || key == "conversationSummaryMaxChars" ||
-                      key == "conversationSummaryMaxCount" || key == "personMemoryEntryMaxChars" ||
-                      key == "longTermMemoryEntryMaxChars" || key == "personProfileEntryMaxChars" ||
-                      key == "personProfileMaxChars" || key == "personRelationshipEntryMaxChars" ||
-                      key == "personRelationshipMaxChars" || key == "personInteractionEntryMaxChars" ||
-                      key == "personInteractionMaxChars")) {
+                if (value != config.end() && isStrictField(key)) {
                     continue;
                 }
                 if (value == config.end() || !compatibleType(*value, defaultValue)) {
@@ -180,6 +219,21 @@ namespace insoulforge::ConfigStore {
                 }
                 if (defaultValue.is_object()) {
                     changed = applyDefaults(*value, defaultValue) || changed;
+                } else if (defaultValue.is_array() && isValidRoleName(key)) {
+                    if (value->empty()) {
+                        *value = defaultValue;
+                        changed = true;
+                        continue;
+                    }
+                    for (size_t index = 0; index < value->size(); ++index) {
+                        const json itemDefault = defaultModelForRole(key, index);
+                        if (!(*value)[index].is_object()) {
+                            (*value)[index] = itemDefault;
+                            changed = true;
+                        } else {
+                            changed = applyDefaults((*value)[index], itemDefault) || changed;
+                        }
+                    }
                 }
             }
             return changed;
@@ -248,6 +302,59 @@ namespace insoulforge::ConfigStore {
             }
             fileState.content = std::move(nextConfig);
             return {};
+        }
+
+        auto sanitizeRoleItem(const std::string_view name, const json &item, const json &previousItem) -> json {
+            json persisted = item;
+            persisted.erase("name");
+            persisted.erase("models");
+            for (const auto *key: {"timeoutSeconds", "maxRetries", "proxyEnabled", "proxyUrl"}) {
+                if (!persisted.contains(key) && previousItem.is_object() && previousItem.contains(key)) {
+                    persisted[key] = previousItem[key];
+                }
+            }
+            for (const auto *key: {"promptCacheKeyEnabled", "sessionMarkerEnabled"}) {
+                if (name == "executor") {
+                    if (!persisted.contains(key)) {
+                        persisted[key] = getBool(previousItem, key, false);
+                    }
+                } else {
+                    persisted.erase(key);
+                }
+            }
+            if (name == "imageGeneration") {
+                if (!persisted.contains("apiType")) {
+                    persisted["apiType"] = getStr(previousItem, "apiType", "openrouter");
+                }
+                if (!persisted.contains("editPath")) {
+                    persisted["editPath"] = getStr(previousItem, "editPath", "/images/edits");
+                }
+            } else {
+                persisted.erase("apiType");
+                persisted.erase("editPath");
+            }
+            if (name == "asr") {
+                persisted.erase("model");
+                persisted.erase("maxRetries");
+            }
+            if (name == "embedding" || name == "routerJev" || name == "imageGeneration" || name == "asr") {
+                persisted.erase("maxTokens");
+                persisted.erase("temperature");
+                persisted.erase("topP");
+                persisted.erase("reasoningEffort");
+                if (name == "routerJev") {
+                    const f64 confidence =
+                      getDouble(item, "minConfidence", getDouble(previousItem, "minConfidence", 0.6));
+                    persisted["minConfidence"] = std::isfinite(confidence) ? std::clamp(confidence, 0.0, 1.0) : 0.6;
+                }
+            } else {
+                persisted["topP"] = getDouble(item, "topP", 0.9);
+            }
+            persisted.erase("enabled");
+            if (name != "routerJev") {
+                persisted.erase("minConfidence");
+            }
+            return persisted;
         }
     } // namespace
 
@@ -329,69 +436,51 @@ namespace insoulforge::ConfigStore {
     auto getLLMConfig(const std::string &name) -> json {
         const json llm = getSection("llm");
         const auto it = llm.find(name);
-        return it == llm.end() ? json{} : *it;
+        return it == llm.end() ? json::array() : *it;
     }
 
     auto saveLLMConfig(const std::string &name, const json &config, const ConfigValidator &validate)
       -> std::expected<void, ConfigError> {
-        if (name.empty() || !config.is_object()) {
+        if (!isValidRoleName(name)) {
+            return std::unexpected(
+              ConfigError{.type = ConfigErrorType::InvalidArgument, .message = "未知的模型角色名称: " + name});
+        }
+        const json *modelsPtr = nullptr;
+        if (config.is_array()) {
+            modelsPtr = &config;
+        } else if (config.is_object() && config.contains("models") && config["models"].is_array()) {
+            modelsPtr = &config["models"];
+        } else {
             return std::unexpected(ConfigError{
-              .type = ConfigErrorType::InvalidArgument, .message = "模型名称不能为空，配置必须是 JSON 对象"});
+              .type = ConfigErrorType::InvalidArgument, .message = "模型配置必须是模型数组或包含 models 数组的对象"});
         }
+        if (modelsPtr->empty() || modelsPtr->size() > Config::kMaxModelsPerRole) {
+            return std::unexpected(ConfigError{.type = ConfigErrorType::InvalidArgument,
+              .message = std::format("每个角色需包含 1～{} 项模型配置", Config::kMaxModelsPerRole)});
+        }
+
         json llm = getSection("llm");
-        json persistedConfig = config;
-        persistedConfig.erase("name");
-        for (const auto *key: {"timeoutSeconds", "maxRetries", "proxyEnabled", "proxyUrl"}) {
-            if (!persistedConfig.contains(key) && atOrNull(llm, name.c_str()).contains(key)) {
-                persistedConfig[key] = llm[name][key];
+        if (name == "routerJev" && config.is_object() && config.contains("enabled")) {
+            if (!config["enabled"].is_boolean()) {
+                return std::unexpected(
+                  ConfigError{.type = ConfigErrorType::InvalidArgument, .message = "enabled 必须是布尔值"});
             }
+            llm["routerJevEnabled"] = config["enabled"];
         }
-        for (const auto *key: {"promptCacheKeyEnabled", "sessionMarkerEnabled"}) {
-            if (name == "executor" || name == "executorFallback") {
-                if (!persistedConfig.contains(key)) {
-                    persistedConfig[key] = getBool(atOrNull(llm, name.c_str()), key, false);
-                }
-            } else {
-                persistedConfig.erase(key);
+
+        const json &previousList = atOrNull(llm, name.c_str());
+        json persistedList = json::array();
+        for (size_t index = 0; index < modelsPtr->size(); ++index) {
+            const auto &item = (*modelsPtr)[index];
+            if (!item.is_object()) {
+                return std::unexpected(
+                  ConfigError{.type = ConfigErrorType::InvalidArgument, .message = "模型配置项必须是 JSON 对象"});
             }
+            const json previousItem =
+              previousList.is_array() && index < previousList.size() ? previousList[index] : json::object();
+            persistedList.push_back(sanitizeRoleItem(name, item, previousItem));
         }
-        if (name == "imageGeneration") {
-            const auto &current = atOrNull(llm, "imageGeneration");
-            if (!persistedConfig.contains("apiType")) {
-                persistedConfig["apiType"] = getStr(current, "apiType", "openrouter");
-            }
-            if (!persistedConfig.contains("editPath")) {
-                persistedConfig["editPath"] = getStr(current, "editPath", "/images/edits");
-            }
-        } else {
-            persistedConfig.erase("apiType");
-            persistedConfig.erase("editPath");
-        }
-        if (name == "asr") {
-            persistedConfig.erase("model");
-            persistedConfig.erase("maxRetries");
-        }
-        if (name == "embedding" || name == "jev" || name == "imageGeneration" || name == "asr") {
-            persistedConfig.erase("maxTokens");
-            persistedConfig.erase("temperature");
-            persistedConfig.erase("topP");
-            persistedConfig.erase("reasoningEffort");
-            if (name == "jev") {
-                if (!persistedConfig.contains("enabled")) {
-                    persistedConfig["enabled"] = getBool(atOrNull(llm, "jev"), "enabled", false);
-                }
-                const f64 confidence =
-                  getDouble(config, "minConfidence", getDouble(atOrNull(llm, "jev"), "minConfidence", 0.6));
-                persistedConfig["minConfidence"] = std::isfinite(confidence) ? std::clamp(confidence, 0.0, 1.0) : 0.6;
-            }
-        } else {
-            persistedConfig["topP"] = getDouble(config, "topP", 0.9);
-        }
-        if (name != "jev") {
-            persistedConfig.erase("enabled");
-            persistedConfig.erase("minConfidence");
-        }
-        llm[name] = std::move(persistedConfig);
+        llm[name] = std::move(persistedList);
         if (auto result = saveSection("llm", std::move(llm), validate); !result) {
             return result;
         }

@@ -1,6 +1,8 @@
 /// @file LlmClient.cpp
 /// @brief API 客户端 - 实现
 
+#include <algorithm>
+#include <cmath>
 #include <format>
 #include <optional>
 
@@ -11,6 +13,7 @@
 #include <infrastructure/http/HttpUtil.hpp>
 #include <infrastructure/logging/Logger.hpp>
 #include <workflow/agent/llm/LlmClient.hpp>
+#include <workflow/agent/llm/usage/ModelStatsStore.hpp>
 #include <workflow/agent/llm/usage/UsageStore.hpp>
 
 namespace insoulforge {
@@ -21,40 +24,29 @@ namespace insoulforge {
         /// @brief 是否为可重试的临时性 HTTP 状态码
         auto isRetryableStatus(const i32 status) -> bool { return status == 503 || status == 429 || status == 500; }
 
-        /// @brief 通用 API 请求函数
+        /// @brief 单节点维护请求；仅在传输或响应信封失败时记录末次失败，成功记录留给上层业务校验后写入。
         auto requestStr(json messages, const LLMApiConfig api, const LLMModelParams params, const std::string role,
-          const std::optional<SessionId> sessionId, const std::shared_ptr<LlmClient::MaintenanceRequestControl> control)
-          -> drogon::Task<std::expected<std::string, std::string>> {
+          const std::optional<SessionId> sessionId, const std::shared_ptr<LlmClient::MaintenanceRequestControl> control,
+          const LlmClient::ModelSlot slot) -> drogon::Task<std::expected<std::string, std::string>> {
             if (control && control->isCancelled()) {
                 co_return std::unexpected("模型请求已取消");
             }
-            if (!LlmClient::isConfigured(api)) {
-                if (sessionId) {
-                    Logger::warn(*sessionId, "LLM", std::format("未配置服务地址、请求路径或模型名，跳过请求"));
-                } else {
-                    Logger::warn(std::nullopt, "LLM", std::format("未配置服务地址、请求路径或模型名，跳过请求"));
-                }
-                co_return std::unexpected("维护模型配置不完整");
-            }
             json body = LlmClient::buildChatRequestBody(api, params, std::move(messages));
             const auto resp =
-              co_await LlmClient::sendModelRequest("LLM", api, std::move(body), sessionId, true, control);
+              co_await LlmClient::sendModelRequest("LLM", api, std::move(body), sessionId, true, control, slot);
             if (control && control->isCancelled()) {
                 co_return std::unexpected("模型请求已取消");
             }
             if (!resp) {
+                ModelStatsStore::recordAttempt(slot.role, slot.index, false);
                 co_return std::unexpected(resp.error());
             }
 
             const auto respJson = LlmClient::validChatJson(*resp);
             if (!respJson) {
-                if (sessionId) {
-                    Logger::error(*sessionId, "LLM",
-                      std::format("请求出错: status={}", static_cast<i32>((*resp)->getStatusCode())));
-                } else {
-                    Logger::error(std::nullopt, "LLM",
-                      std::format("请求出错: status={}", static_cast<i32>((*resp)->getStatusCode())));
-                }
+                ModelStatsStore::recordAttempt(slot.role, slot.index, false);
+                Logger::error(
+                  sessionId, "LLM", std::format("请求出错: status={}", static_cast<i32>((*resp)->getStatusCode())));
                 co_return std::unexpected(respJson.error());
             }
 
@@ -66,7 +58,6 @@ namespace insoulforge {
                 LlmClient::logUsage(*respJson, api.model, role, sessionId);
             }
 
-            // validChatJson 已校验 choices 为非空数组
             const json &message = atOrNull((*respJson)["choices"][0], "message");
             co_return jsonToString(atOrNull(message, "content"));
         }
@@ -95,6 +86,11 @@ namespace insoulforge {
 
         auto isConfigured(const LLMApiConfig &api) -> bool {
             return !api.baseUrl.empty() && !api.path.empty() && !api.model.empty();
+        }
+
+        auto hasConfiguredEmbedding() -> bool {
+            const auto configs = Config::instance().embeddingConfigs();
+            return std::ranges::any_of(configs, [](const LLMApiConfig &api) -> bool { return isConfigured(api); });
         }
 
         auto buildChatRequestBody(const LLMApiConfig &api, const LLMModelParams &params, json messages, json tools,
@@ -142,7 +138,7 @@ namespace insoulforge {
         }
 
         auto sendModelRequest(std::string label, LLMApiConfig api, json body, const std::optional<SessionId> sessionId,
-          const bool traceResponse, std::shared_ptr<MaintenanceRequestControl> control)
+          const bool traceResponse, std::shared_ptr<MaintenanceRequestControl> control, std::optional<ModelSlot> slot)
           -> drogon::Task<std::expected<drogon::HttpResponsePtr, std::string>> {
             const auto proxyUrl = api.proxyEnabled ? std::optional{api.proxyUrl} : std::nullopt;
             for (i32 attempt = 0;; ++attempt) {
@@ -158,29 +154,41 @@ namespace insoulforge {
                     (response && !isRetryableStatus(static_cast<i32>((*response)->getStatusCode())))) {
                     co_return response;
                 }
+                if (slot) {
+                    ModelStatsStore::recordAttempt(slot->role, slot->index, false);
+                }
                 Logger::warn(sessionId, label, std::format("请求失败，第 {}/{} 次重试", attempt + 1, api.maxRetries));
                 co_await drogon::sleepCoro(drogon::app().getLoop(), std::chrono::seconds{1});
             }
         }
 
         auto requestChat(std::string label, std::string usageRole, LLMApiConfig apiConfig, LLMModelParams params,
-          json messages, json tools, const std::optional<SessionId> sessionId)
-          -> drogon::Task<std::expected<json, std::string>> {
+          json messages, json tools, const std::optional<SessionId> sessionId, std::optional<ModelSlot> slot,
+          const bool deferSuccessRecord) -> drogon::Task<std::expected<json, std::string>> {
             if (!isConfigured(apiConfig)) {
                 Logger::warn(sessionId, label, "未配置服务地址、请求路径或模型名，跳过请求");
                 co_return std::unexpected("聊天模型配置不完整");
             }
             const json body = buildChatRequestBody(apiConfig, params, std::move(messages), std::move(tools),
-              usageRole == "executor" || usageRole == "executorFallback" ? sessionId : std::nullopt);
-            const auto resp = co_await sendModelRequest(label, apiConfig, body, sessionId);
+              usageRole == "executor" ? sessionId : std::nullopt);
+            const auto resp = co_await sendModelRequest(label, apiConfig, body, sessionId, true, {}, slot);
             if (!resp) {
+                if (slot) {
+                    ModelStatsStore::recordAttempt(slot->role, slot->index, false);
+                }
                 Logger::warn(sessionId, label, "网络异常");
                 co_return std::unexpected(resp.error());
             }
             const auto respJson = validChatJson(*resp);
             if (respJson) {
                 logUsage(*respJson, apiConfig.model, usageRole, sessionId);
+                if (slot && !deferSuccessRecord) {
+                    ModelStatsStore::recordAttempt(slot->role, slot->index, true);
+                }
                 co_return respJson;
+            }
+            if (slot) {
+                ModelStatsStore::recordAttempt(slot->role, slot->index, false);
             }
             Logger::error(sessionId, label,
               std::format("请求失败: status={} body={}", static_cast<i32>((*resp)->getStatusCode()),
@@ -190,59 +198,128 @@ namespace insoulforge {
     } // namespace LlmClient
 
     auto LlmClient::requestMaintenance(json messages, const std::optional<SessionId> sessionId, std::string usageRole,
-      const std::optional<i32> maxTokens, std::shared_ptr<MaintenanceRequestControl> control)
+      const std::optional<i32> maxTokens, std::shared_ptr<MaintenanceRequestControl> control,
+      std::function<std::optional<std::string>(const std::string &)> validate)
       -> drogon::Task<std::expected<std::string, std::string>> {
-        const auto &config = Config::instance();
-        auto params = config.memoryParams;
-        if (maxTokens) {
-            params.maxTokens = *maxTokens;
+        if (control && control->isCancelled()) {
+            co_return std::unexpected("模型请求已取消");
         }
-        co_return co_await requestStr(
-          std::move(messages), config.memory, params, std::move(usageRole), sessionId, std::move(control));
+        const auto memoryConfigs = Config::instance().memoryConfigs();
+        bool anyConfigured = false;
+        std::string lastError = "维护模型配置不完整";
+        for (size_t index = 0; index < memoryConfigs.size(); ++index) {
+            if (control && control->isCancelled()) {
+                co_return std::unexpected("模型请求已取消");
+            }
+            const auto &candidate = memoryConfigs[index];
+            if (!isConfigured(candidate.api)) {
+                continue;
+            }
+            anyConfigured = true;
+            auto params = candidate.params;
+            if (maxTokens) {
+                params.maxTokens = *maxTokens;
+            }
+            const auto result = co_await requestStr(messages, candidate.api, params, usageRole, sessionId, control,
+              ModelSlot{.role = "memory", .index = index});
+            if (control && control->isCancelled()) {
+                co_return std::unexpected("模型请求已取消");
+            }
+            if (!result) {
+                lastError = result.error();
+                Logger::warn(
+                  sessionId, "Memory", std::format("模型 #{} 请求失败，尝试下一候选模型: {}", index + 1, lastError));
+                continue;
+            }
+            if (validate) {
+                if (const auto validationError = validate(*result)) {
+                    ModelStatsStore::recordAttempt("memory", index, false);
+                    lastError = *validationError;
+                    Logger::warn(sessionId, "Memory",
+                      std::format("模型 #{} 输出校验未通过，尝试下一候选模型: {}", index + 1, lastError));
+                    continue;
+                }
+            }
+            ModelStatsStore::recordAttempt("memory", index, true);
+            co_return *result;
+        }
+        if (!anyConfigured) {
+            Logger::warn(sessionId, "LLM", "未配置服务地址、请求路径或模型名，跳过请求");
+        }
+        co_return std::unexpected(std::move(lastError));
     }
 
     auto LlmClient::requestEmbedding(std::string text, const std::optional<SessionId> sessionId)
       -> drogon::Task<std::expected<std::vector<f32>, std::string>> {
-        const auto config = Config::instance().embedding;
-        if (!isConfigured(config)) {
-            Logger::debug(std::nullopt, "LLM", std::format("Embedding 未配置，跳过向量化"));
-            co_return std::unexpected("Embedding 模型配置不完整");
-        }
+        const auto configs = Config::instance().embeddingConfigs();
+        bool anyConfigured = false;
+        std::string lastError = "Embedding 模型配置不完整";
 
-        json body;
-        body["model"] = config.model;
-        body["input"].push_back(std::move(text));
-
-        const auto resp = co_await LlmClient::sendModelRequest("Embedding", config, std::move(body), sessionId);
-        if (!resp) {
-            co_return std::unexpected(resp.error());
-        }
-
-        json respJson;
-        const bool requestOk = (*resp)->getStatusCode() == drogon::k200OK && tryParseJson((*resp)->body(), respJson);
-        const json &data = atOrNull(respJson, "data");
-        if (!requestOk || !data.is_array() || data.empty()) {
-            if (sessionId) {
-                Logger::error(*sessionId, "Embedding",
-                  std::format("请求出错: status={}", static_cast<i32>((*resp)->getStatusCode())));
-            } else {
-                Logger::error(std::nullopt, "Embedding",
-                  std::format("请求出错: status={}", static_cast<i32>((*resp)->getStatusCode())));
+        for (size_t index = 0; index < configs.size(); ++index) {
+            const auto &config = configs[index];
+            if (!isConfigured(config)) {
+                continue;
             }
-            co_return std::unexpected(
-              std::format("Embedding 模型响应无效: status={}", static_cast<i32>((*resp)->getStatusCode())));
+            anyConfigured = true;
+
+            json body;
+            body["model"] = config.model;
+            body["input"].push_back(text);
+
+            const ModelSlot slot{.role = "embedding", .index = index};
+            const auto resp =
+              co_await LlmClient::sendModelRequest("Embedding", config, std::move(body), sessionId, true, {}, slot);
+            if (!resp) {
+                ModelStatsStore::recordAttempt("embedding", index, false);
+                lastError = resp.error();
+                Logger::warn(
+                  sessionId, "Embedding", std::format("模型 #{} 请求失败，尝试下一候选模型: {}", index + 1, lastError));
+                continue;
+            }
+
+            json respJson;
+            const bool requestOk =
+              (*resp)->getStatusCode() == drogon::k200OK && tryParseJson((*resp)->body(), respJson);
+            const json &data = atOrNull(respJson, "data");
+            if (!requestOk || !data.is_array() || data.empty() || !data[0].is_object() ||
+                !atOrNull(data[0], "embedding").is_array()) {
+                ModelStatsStore::recordAttempt("embedding", index, false);
+                const i32 status = static_cast<i32>((*resp)->getStatusCode());
+                Logger::error(sessionId, "Embedding", std::format("请求出错: status={}", status));
+                lastError = std::format("Embedding 模型响应无效: status={}", status);
+                continue;
+            }
+
+            std::vector<f32> embedding;
+            bool validValues = true;
+            for (const auto &value: data[0]["embedding"]) {
+                if (!value.is_number()) {
+                    validValues = false;
+                    break;
+                }
+                const auto number = static_cast<f32>(jsonToDouble(value));
+                if (!std::isfinite(number)) {
+                    validValues = false;
+                    break;
+                }
+                embedding.push_back(number);
+            }
+            if (!validValues || embedding.empty()) {
+                ModelStatsStore::recordAttempt("embedding", index, false);
+                lastError = "Embedding 模型响应缺少有效向量";
+                Logger::warn(sessionId, "Embedding", std::format("模型 #{} 返回空向量或非法数值", index + 1));
+                continue;
+            }
+
+            logUsage(respJson, config.model, "embedding", sessionId);
+            ModelStatsStore::recordAttempt("embedding", index, true);
+            co_return embedding;
         }
 
-        logUsage(respJson, config.model, "embedding", sessionId);
-
-        std::vector<f32> embedding;
-        for (const auto &value: atOrNull(data[0], "embedding")) {
-            embedding.push_back(static_cast<f32>(jsonToDouble(value)));
+        if (!anyConfigured) {
+            Logger::debug(std::nullopt, "LLM", "Embedding 未配置，跳过向量化");
         }
-        if (embedding.empty()) {
-            co_return std::unexpected("Embedding 模型响应缺少向量");
-        }
-        co_return embedding;
+        co_return std::unexpected(std::move(lastError));
     }
 
     void LlmClient::logUsage(const json &responseJson, const std::string &model, const std::string &role,
@@ -272,7 +349,7 @@ namespace insoulforge {
 
         const auto logSessionId = sessionId;
         if (promptTokens > 0) {
-            f32 hitRate = static_cast<f32>(cachedTokens) / static_cast<f32>(promptTokens) * 100.0f;
+            const f32 hitRate = static_cast<f32>(cachedTokens) / static_cast<f32>(promptTokens) * 100.0F;
             Logger::info(logSessionId, "Usage",
               std::format("role={} | model={} | prompt={} | completion={} | total={} | cached={} | hit_rate={:.1f}%",
                 role, model, promptTokens, completionTokens, totalTokens, cachedTokens, hitRate));

@@ -1,5 +1,5 @@
 /// @file ModelRequestTests.cpp
-/// @brief 模型请求控制：配置迁移、单次超时、重试边界与取消。
+/// @brief 模型请求控制：配置迁移、多节点链式降级、业务解析失败切换、稳定性统计、单次超时、重试边界与取消。
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -17,9 +17,11 @@
 #include <workflow/MessageRouter.hpp>
 #include <workflow/agent/llm/JevClient.hpp>
 #include <workflow/agent/llm/LlmClient.hpp>
+#include <workflow/agent/llm/usage/ModelStatsStore.hpp>
 #include <workflow/agent/tools/image/ImageGenerationService.hpp>
 #include <workflow/message/MessageRecord.hpp>
 #include <workflow/message/image/ImageDescriptionService.hpp>
+#include <workflow/message/image/ImageDescriptionStore.hpp>
 
 namespace {
     using namespace insoulforge;
@@ -53,45 +55,56 @@ namespace {
 
     void testConfiguration(const std::filesystem::path &path) {
         auto &config = Config::instance();
-        require(config.initialize(path.string()).has_value() && config.getLLMConfig("jev")["enabled"] == false &&
-                  !config.enabledJevRoutingConfig(),
-          "Jev must default off");
+        require(config.initialize(path.string()).has_value() && !config.isRouterJevEnabled() &&
+                  config.enabledRouterJevConfigs().empty(),
+          "Router Jev must default off");
         {
             std::ofstream file(path);
             file
-              << R"({"llm":{"memory":{},"jev":{"apiKey":" legacy-key "}},"execution":{"routeWhileReplying":true},"memory":{"routerWindowTriggerCount":40,"routerWindowKeepCount":25}})";
+              << R"({"llm":{"memory":{},"jev":{"apiKey":" legacy-key "},"executor":{"model":"exec-primary"},"executorFallback":{"apiKey":"fb-key","baseUrl":"https://fb.example.com","path":"/chat/completions","model":"exec-fb"}},"execution":{"routeWhileReplying":true},"memory":{"routerWindowTriggerCount":40,"routerWindowKeepCount":25,"jevWindowSize":12}})";
         }
         require(config.initialize(path.string()).has_value(), "old configuration failed to load");
-        auto jev = config.getLLMConfig("jev");
-        require(jev["enabled"] == true && config.enabledJevRoutingConfig().has_value(),
-          "legacy Jev key did not migrate to enabled");
-        jev["enabled"] = false;
-        require(config.saveLLMConfig("jev", jev).has_value() && !config.enabledJevRoutingConfig() &&
-                  config.getLLMConfig("jev") == jev,
-          "disabling Jev did not take effect or changed the saved credentials");
-        jev["enabled"] = "true";
-        require(
-          !config.saveLLMConfig("jev", jev) && !config.enabledJevRoutingConfig(), "Jev accepted a non-boolean setting");
-        jev.erase("enabled");
-        require(config.saveLLMConfig("jev", jev).has_value() && config.initialize(path.string()).has_value() &&
-                  config.getLLMConfig("jev")["enabled"] == false && !config.enabledJevRoutingConfig(),
-          "old client or restart reset the Jev switch");
-        jev = config.getLLMConfig("jev");
-        require(jev["proxyEnabled"] == false && jev["proxyUrl"] == "",
+        require(config.executor.size() == 2 && config.executor[0].api.model == "exec-primary" &&
+                  config.executor[1].api.model == "exec-fb",
+          "configured legacy executorFallback did not migrate to executor[1]");
+        require(config.routerWindowSize.load() == 12 && config.getMemoryConfig()["routerWindowSize"] == 12 &&
+                  !config.getMemoryConfig().contains("jevWindowSize"),
+          "legacy jevWindowSize did not migrate to routerWindowSize");
+
+        auto jevList = config.getLLMConfig("routerJev");
+        require(config.isRouterJevEnabled() && !config.enabledRouterJevConfigs().empty(),
+          "legacy Jev key did not migrate to routerJevEnabled");
+        require(config.saveLLMConfig("routerJev", {{"enabled", false}, {"models", jevList}}).has_value() &&
+                  !config.isRouterJevEnabled() && config.enabledRouterJevConfigs().empty() &&
+                  config.getLLMConfig("routerJev") == jevList,
+          "disabling Router Jev did not take effect or changed the saved credentials");
+        require(!config.saveLLMConfig("routerJev", {{"enabled", "true"}, {"models", jevList}}) &&
+                  !config.isRouterJevEnabled(),
+          "Router Jev accepted a non-boolean setting");
+        require(config.saveLLMConfig("routerJev", jevList).has_value() &&
+                  config.initialize(path.string()).has_value() && !config.isRouterJevEnabled() &&
+                  config.enabledRouterJevConfigs().empty(),
+          "saving models without enabled or restart reset the Router Jev switch");
+
+        jevList = config.getLLMConfig("routerJev");
+        require(jevList[0]["proxyEnabled"] == false && jevList[0]["proxyUrl"] == "",
           "existing model configs must default to direct connections");
-        jev["proxyEnabled"] = true;
-        require(!config.saveLLMConfig("jev", jev), "enabled proxy requires an address");
-        jev["proxyUrl"] = "https://proxy.example.com:8080";
-        require(!config.saveLLMConfig("jev", jev), "enabled proxy requires an HTTP endpoint");
-        jev["proxyUrl"] = "http://proxy.example.com:8080";
-        require(config.saveLLMConfig("jev", jev).has_value() && config.jev.proxyEnabled &&
-                  config.jev.proxyUrl == "http://proxy.example.com:8080" && !config.router.proxyEnabled,
-          "proxy can be enabled for Jev independently");
-        jev["proxyEnabled"] = false;
-        jev.erase("proxyUrl");
-        require(config.saveLLMConfig("jev", jev).has_value() && config.initialize(path.string()).has_value() &&
-                  !config.jev.proxyEnabled && config.jev.proxyUrl == "http://proxy.example.com:8080",
+        jevList[0]["proxyEnabled"] = true;
+        require(!config.saveLLMConfig("routerJev", jevList), "enabled proxy requires an address");
+        jevList[0]["proxyUrl"] = "https://proxy.example.com:8080";
+        require(!config.saveLLMConfig("routerJev", jevList), "enabled proxy requires an HTTP endpoint");
+        jevList[0]["proxyUrl"] = "http://proxy.example.com:8080";
+        require(config.saveLLMConfig("routerJev", jevList).has_value() && config.routerJev[0].api.proxyEnabled &&
+                  config.routerJev[0].api.proxyUrl == "http://proxy.example.com:8080" &&
+                  !config.routerLlm[0].api.proxyEnabled,
+          "proxy can be enabled for Router Jev independently");
+        jevList[0]["proxyEnabled"] = false;
+        jevList[0].erase("proxyUrl");
+        require(config.saveLLMConfig("routerJev", jevList).has_value() &&
+                  config.initialize(path.string()).has_value() && !config.routerJev[0].api.proxyEnabled &&
+                  config.routerJev[0].api.proxyUrl == "http://proxy.example.com:8080",
           "disabling the proxy must preserve its address across restart");
+
         require(!config.getExecutionConfig().contains("routeWhileReplying"), "obsolete setting exposed");
         auto execution = config.getExecutionConfig();
         execution["routeWhileReplying"] = "ignored legacy value";
@@ -100,22 +113,20 @@ namespace {
                   config.initialize(path.string()).has_value() &&
                   !config.getExecutionConfig().contains("routeWhileReplying"),
           "legacy setting must be ignored and removed on save");
-        for (const auto *role: {"router", "executor", "executorFallback", "executorThinking", "image", "memory",
-               "imageGeneration", "embedding", "jev"}) {
+
+        for (const auto *role: {"routerLlm", "executor", "executorThinking", "image", "memory", "imageGeneration",
+               "embedding", "routerJev"}) {
             const std::string name(role);
             const int timeout = name == "embedding"                               ? 30
-                                : name == "jev"                                   ? 10
+                                : name == "routerJev"                             ? 10
                                 : (name == "memory" || name == "imageGeneration") ? 180
                                                                                   : 90;
-            const int retries =
-              name == "router" || name == "executor" || name == "executorFallback" || name == "executorThinking" ? 3
-                                                                                                                 : 0;
+            const int retries = (name == "routerLlm" || name == "executor" || name == "executorThinking") ? 3 : 0;
             const auto settings = config.getLLMConfig(name);
-            require(settings["timeoutSeconds"] == timeout && settings["maxRetries"] == retries,
-              "legacy model defaults changed");
+            require(settings.is_array() && !settings.empty() && settings[0]["timeoutSeconds"] == timeout &&
+                      settings[0]["maxRetries"] == retries,
+              "primary model defaults changed");
         }
-        require(config.jevWindowSize.load() == 10 && config.getMemoryConfig()["jevWindowSize"] == 10,
-          "legacy Jev window did not default to ten");
         const auto compressionDefaults = config.getMemoryConfig();
         require(!compressionDefaults.contains("routerWindowTriggerCount") &&
                   !compressionDefaults.contains("routerWindowKeepCount"),
@@ -132,20 +143,21 @@ namespace {
         }
         require(config.saveMemoryConfig(compressionDefaults).has_value(), "compression defaults restore failed");
         auto memorySettings = config.getMemoryConfig();
-        memorySettings["jevWindowSize"] = 4;
-        require(config.saveMemoryConfig(memorySettings).has_value() && config.jevWindowSize.load() == 4,
-          "Jev window did not hot update");
+        memorySettings["routerWindowSize"] = 4;
+        require(config.saveMemoryConfig(memorySettings).has_value() && config.routerWindowSize.load() == 4,
+          "Router window did not hot update");
         for (const auto &bad: json::array({0, -1, 1.5, true, "10", nullptr, 2147483648ULL})) {
             auto invalid = memorySettings;
-            invalid["jevWindowSize"] = bad;
+            invalid["routerWindowSize"] = bad;
             require(!config.saveMemoryConfig(invalid) && config.getMemoryConfig() == memorySettings &&
-                      config.jevWindowSize.load() == 4,
-              "invalid Jev window changed settings");
+                      config.routerWindowSize.load() == 4,
+              "invalid Router window changed settings");
         }
-        memorySettings.erase("jevWindowSize");
-        require(config.saveMemoryConfig(memorySettings).has_value() && config.jevWindowSize.load() == 4 &&
-                  config.initialize(path.string()).has_value() && config.jevWindowSize.load() == 4,
-          "old client or restart reset Jev window");
+        memorySettings.erase("routerWindowSize");
+        require(config.saveMemoryConfig(memorySettings).has_value() && config.routerWindowSize.load() == 4 &&
+                  config.initialize(path.string()).has_value() && config.routerWindowSize.load() == 4,
+          "old client or restart reset Router window");
+
         const auto originalMemorySettings = config.getMemoryConfig();
         require(originalMemorySettings["conversationSummaryMaxChars"] == 100 &&
                   originalMemorySettings["conversationSummaryMaxCount"] == 10,
@@ -169,50 +181,53 @@ namespace {
               "old client or restart reset summary setting");
         }
         require(config.saveMemoryConfig(originalMemorySettings).has_value(), "summary config restore failed");
+
         auto settings = config.getLLMConfig("memory");
-        settings["timeoutSeconds"] = 600;
-        settings["maxRetries"] = 2;
-        require(config.saveLLMConfig("memory", settings).has_value() && config.memory.timeoutSeconds == 600 &&
-                  config.memory.maxRetries == 2,
+        settings[0]["timeoutSeconds"] = 600;
+        settings[0]["maxRetries"] = 2;
+        require(config.saveLLMConfig("memory", settings).has_value() && config.memory[0].api.timeoutSeconds == 600 &&
+                  config.memory[0].api.maxRetries == 2,
           "request settings did not hot update");
         for (const auto *key: {"timeoutSeconds", "maxRetries"}) {
             for (const auto &bad: json::array({nullptr, "3", true, 1.5, -1, 3601, 18446744073709551615ULL})) {
                 auto invalid = settings;
-                invalid[key] = bad;
+                invalid[0][key] = bad;
                 require(!config.saveLLMConfig("memory", invalid) && config.getLLMConfig("memory") == settings,
                   "invalid request setting modified stored configuration");
             }
         }
         auto invalid = settings;
-        invalid["timeoutSeconds"] = 0;
+        invalid[0]["timeoutSeconds"] = 0;
         require(!config.saveLLMConfig("memory", invalid), "zero timeout was accepted");
         invalid = settings;
-        invalid["maxRetries"] = 11;
+        invalid[0]["maxRetries"] = 11;
         require(!config.saveLLMConfig("memory", invalid), "excess retries were accepted");
+        require(!config.saveLLMConfig("memory", json::array()), "empty model array was accepted");
         for (const auto timeout: {1, 3600}) {
             auto boundary = settings;
-            boundary["timeoutSeconds"] = timeout;
-            boundary["maxRetries"] = timeout == 1 ? 0 : 10;
-            require(config.saveLLMConfig("memory", boundary).has_value() && config.memory.timeoutSeconds == timeout &&
-                      config.memory.maxRetries == (timeout == 1 ? 0 : 10),
+            boundary[0]["timeoutSeconds"] = timeout;
+            boundary[0]["maxRetries"] = timeout == 1 ? 0 : 10;
+            require(config.saveLLMConfig("memory", boundary).has_value() &&
+                      config.memory[0].api.timeoutSeconds == timeout &&
+                      config.memory[0].api.maxRetries == (timeout == 1 ? 0 : 10),
               "valid boundary request settings were rejected");
         }
         require(config.saveLLMConfig("memory", settings).has_value(), "could not restore request settings");
         auto oldClient = settings;
-        oldClient.erase("timeoutSeconds");
-        oldClient.erase("maxRetries");
-        require(config.saveLLMConfig("memory", oldClient).has_value() && config.memory.timeoutSeconds == 600 &&
-                  config.memory.maxRetries == 2,
+        oldClient[0].erase("timeoutSeconds");
+        oldClient[0].erase("maxRetries");
+        require(config.saveLLMConfig("memory", oldClient).has_value() && config.memory[0].api.timeoutSeconds == 600 &&
+                  config.memory[0].api.maxRetries == 2,
           "old client reset existing request settings");
-        require(config.initialize(path.string()).has_value() && config.memory.timeoutSeconds == 600 &&
-                  config.memory.maxRetries == 2,
+        require(config.initialize(path.string()).has_value() && config.memory[0].api.timeoutSeconds == 600 &&
+                  config.memory[0].api.maxRetries == 2,
           "request settings did not persist");
         const auto invalidPath = path.string() + ".invalid";
         {
             std::ofstream file(invalidPath);
             file << R"({"llm":{"memory":{"timeoutSeconds":"600"}}})";
         }
-        require(!config.initialize(invalidPath) && config.memory.timeoutSeconds == 600,
+        require(!config.initialize(invalidPath) && config.memory[0].api.timeoutSeconds == 600,
           "startup silently repaired an explicitly invalid request setting");
         std::filesystem::remove(invalidPath);
     }
@@ -229,11 +244,11 @@ namespace {
 
     auto testJevWindow(const std::string &endpoint) -> drogon::Task<> {
         auto &config = Config::instance();
-        config.jevEnabled = true;
-        config.jevWindowSize.store(10);
+        config.routerJevEnabled = true;
+        config.routerWindowSize.store(10);
         for (const int size: {5, 20, 21, 22, 23}) {
             const auto key = "jev-window-" + std::to_string(size);
-            config.jev = apiFor(endpoint, key, 0);
+            config.routerJev = {{.api = apiFor(endpoint, key, 0), .minConfidence = 0.6}};
             json records = json::array();
             for (int index = 0; index < size; ++index) {
                 records.push_back(
@@ -242,7 +257,7 @@ namespace {
             }
             records.back()["executor_processed"] = false;
             const auto decision = co_await MessageRouter::route(insoulforge::SessionId::group("100"), records);
-            require(!decision.shouldReply && fixture.count(key) == 1, "Jev decision unexpectedly fell back");
+            require(!decision.shouldReply && fixture.count(key) == 1, "Router Jev decision unexpectedly fell back");
             json state;
             {
                 std::lock_guard lock(fixture.mutex);
@@ -251,18 +266,18 @@ namespace {
             auto window = state.at("chat_records");
             window.push_back(state.at("new_messages").at(0));
             const int start = std::max(0, size - 10);
-            require(window.size() == static_cast<size_t>(size - start), "wrong Jev window size");
+            require(window.size() == static_cast<size_t>(size - start), "wrong Router window size");
             for (int index = start; index < size; ++index) {
                 const auto &record = window.at(static_cast<size_t>(index - start));
                 require(record.at("message_id") == std::to_string(index) && !record.contains("is_current"),
-                  "Jev window order or trigger marker changed");
+                  "Router window order or trigger marker changed");
             }
             const bool spoke = start <= 12 && size > 12;
             require(state["bot_silence"]["spoke_in_window"] == spoke &&
                       state["bot_silence"]["messages_since_last_speak"] == (spoke ? size - 13 : size - start),
-              "Jev silence statistics used a different window");
+              "Router silence statistics used a different window");
         }
-        config.jev = apiFor(endpoint, "jev-window-groups", 0);
+        config.routerJev = {{.api = apiFor(endpoint, "jev-window-groups", 0), .minConfidence = 0.6}};
         json grouped =
           json::array({{{"message_id", "100"}, {"sender", {{"user_id", "11"}}}, {"executor_processed", true},
                          {"segments", json::array({{{"type", "text"}, {"text", "history"}}})}},
@@ -283,25 +298,25 @@ namespace {
                       state["new_messages"].size() == 1 && state["sent_messages"].size() == 2 &&
                       state["sent_messages"][0]["message_id"] == "-101" &&
                       state["sent_messages"][1]["reply_to"] == "100" && !state.contains("trigger_message_id"),
-              "Jev failed to partition all three message groups");
+              "Router failed to partition all three message groups");
             require(state["new_messages"][0] == json{{"message_id", "new"}, {"sender", "sender"}, {"text", "new"}},
               "unexpected fields in routing message");
         }
         auto silent = json{{"executor_processed", false}, {"sender", {{"user_id", "system"}}},
           {"activity", {{"mode", "silent"}}}, {"segments", json::array()}};
-        config.jev = apiFor(endpoint, "jev-window-silent", 0);
+        config.routerJev = {{.api = apiFor(endpoint, "jev-window-silent", 0), .minConfidence = 0.6}};
         require(!(co_await MessageRouter::route(SessionId::group("100"), json::array({silent}))).shouldReply &&
                   fixture.count("jev-window-silent") == 0,
-          "silent-only batch unexpectedly requested Jev");
+          "silent-only batch unexpectedly requested Router Jev");
         auto mixed = json::array({silent, grouped[1]});
         require(!(co_await MessageRouter::route(SessionId::group("100"), mixed)).shouldReply &&
                   fixture.count("jev-window-silent") == 1,
-          "silent notification prevented normal input from reaching Jev");
+          "silent notification prevented normal input from reaching Router Jev");
         {
             std::lock_guard lock(fixture.mutex);
             const auto &body = fixture.bodies.at("jev-window-silent");
             require(body["state"]["new_messages"][0]["activity"]["mode"] == "silent",
-              "Jev projection lost silent mode in mixed input");
+              "Router projection lost silent mode in mixed input");
             const auto &action = body["questions"]["action"];
             const auto instructions = getStr(action, "instructions");
             require(instructions.starts_with("判断群聊中的机器人接下来是否需要回复。") &&
@@ -310,12 +325,12 @@ namespace {
                       !instructions.contains("Executor") &&
                       getStr(action["criteria"], "skip").find("覆盖") != std::string::npos &&
                       getStr(action["criteria"], "reply").find("未覆盖") != std::string::npos,
-              "Jev instructions and criteria do not judge coverage of the whole context");
+              "Router Jev instructions and criteria do not judge coverage of the whole context");
         }
-        // 低置信度时 Router LLM 收到和 Jev 完全相同的路由上下文。
-        config.jevWindowSize.store(4);
-        config.jev = apiFor(endpoint, "jev-window-fallback", 0);
-        config.router = apiFor(endpoint, "router-window", 0);
+        // 低置信度时 Router LLM 收到和 Router Jev 完全相同的路由上下文。
+        config.routerWindowSize.store(4);
+        config.routerJev = {{.api = apiFor(endpoint, "jev-window-fallback", 0), .minConfidence = 0.6}};
+        config.routerLlm = {{.api = apiFor(endpoint, "router-window", 0)}};
         json records = json::array();
         for (int index = 0; index < 25; ++index) {
             records.push_back({{"message_id", std::to_string(index)}, {"sender", {{"user_id", "11"}}},
@@ -334,31 +349,108 @@ namespace {
             const auto context = json::parse(messages.back().at("content").get<std::string>());
             require(context == fixture.bodies.at("jev-window-fallback").at("state") &&
                       context["chat_records"][0]["message_id"] == "21",
-              "Router fallback did not reuse the Jev context");
+              "Router LLM did not reuse the shared routing context");
             require(
               context["chat_records"].back()["activity"]["mode"] == "silent", "Router projection lost Activity mode");
             const auto jevInstructions =
               getStr(fixture.bodies.at("jev-window-fallback")["questions"]["action"], "instructions");
             require(messages.size() == 2 && messages[0]["role"] == "system" && messages[1]["role"] == "user" &&
                       getStr(messages[0], "content").ends_with(jevInstructions.substr(jevInstructions.find("sender"))),
-              "Router did not include the shared context instructions in its single system message");
+              "Router LLM did not include the shared context instructions in its single system message");
         }
-        config.jevEnabled = false;
+        config.routerJevEnabled = false;
         (void) co_await MessageRouter::route(SessionId::group("100"), records);
         require(fixture.count("jev-window-fallback") == 1 && fixture.count("router-window") == 2,
-          "Router did not bypass disabled Jev with a configured key");
-        config.jevEnabled = true;
-        config.jev.apiKey.clear();
+          "Router did not bypass disabled Router Jev with a configured key");
+        config.routerJevEnabled = true;
+        config.routerJev[0].api.apiKey.clear();
         (void) co_await MessageRouter::route(SessionId::group("100"), records);
         require(fixture.count("jev-window-fallback") == 1 && fixture.count("router-window") == 3,
-          "Router did not bypass enabled Jev without a key");
+          "Router did not bypass enabled Router Jev without a key");
         {
             std::lock_guard lock(fixture.mutex);
             const auto &messages = fixture.bodies.at("router-window").at("messages");
             require(json::parse(messages.back().at("content").get<std::string>()) ==
                       fixture.bodies.at("jev-window-fallback").at("state"),
-              "Router without Jev used a different context");
+              "Router without Router Jev used a different context");
         }
+    }
+
+    auto testMultiSlotChainAndStats(const std::string &endpoint) -> drogon::Task<> {
+        auto &config = Config::instance();
+        ModelStatsStore::clearStats();
+
+        // 1. Router Jev 链式降级（节点 0 HTTP 500 重试 1 次失败 -> 节点 1 成功给出 skip）
+        config.routerJevEnabled = true;
+        config.routerJev = {
+          {.api = apiFor(endpoint, "exhaust1", 1), .minConfidence = 0.6},
+          {.api = apiFor(endpoint, "jev-window-chain", 0), .minConfidence = 0.6},
+        };
+        config.routerLlm = {{.api = apiFor(endpoint, "router-never-called", 0)}};
+        const json snapshot = json::array({{{"executor_processed", false}, {"message_id", "1"},
+          {"sender", {{"user_id", "11"}}}, {"segments", json::array({{{"type", "text"}, {"text", "hello"}}})}}});
+        const auto jevChainDecision = co_await MessageRouter::route(SessionId::group("100"), snapshot);
+        require(!jevChainDecision.shouldReply && fixture.count("router-never-called") == 0,
+          "Router Jev second slot did not rescue failed first slot");
+
+        // 2. Router LLM 3 节点链式降级（节点 0 HTTP 500 重试 1 次共 2 次失败 -> 节点 1 业务 JSON 解析失败 -> 节点 2
+        // 成功 skip）
+        config.routerJevEnabled = false;
+        config.routerLlm = {
+          {.api = apiFor(endpoint, "exhaust-router", 1)},
+          {.api = apiFor(endpoint, "router-bad-business", 0)},
+          {.api = apiFor(endpoint, "router-chain-good", 0)},
+        };
+        const auto routerChainDecision = co_await MessageRouter::route(SessionId::group("100"), snapshot);
+        require(!routerChainDecision.shouldReply && fixture.count("router-bad-business") == 1,
+          "Router LLM did not fall back on invalid business decision JSON");
+
+        // 3. Memory 节点 0 业务校验失败 -> 节点 1 校验通过
+        config.memory = {
+          {.api = apiFor(endpoint, "memory-bad-business", 0)},
+          {.api = apiFor(endpoint, "memory-good", 0)},
+        };
+        const auto memResp =
+          co_await LlmClient::requestMaintenance(json::array({{{"role", "user"}, {"content", "check"}}}), std::nullopt,
+            "memory", std::nullopt, {}, [](const std::string &txt) -> std::optional<std::string> {
+                return txt == "valid-memory-payload" ? std::nullopt : std::optional<std::string>{"invalid schema"};
+            });
+        require(memResp && *memResp == "valid-memory-payload", "Memory did not fall back on business validation error");
+
+        // 4. Embedding 节点 0 空向量 -> 节点 1 正常向量
+        config.embedding = {apiFor(endpoint, "embedding-empty", 0), apiFor(endpoint, "embedding-good", 0)};
+        const auto embResp = co_await LlmClient::requestEmbedding("hello");
+        require(embResp && embResp->size() == 2, "Embedding did not fall back on empty vector");
+
+        // 5. Image 描述：节点 0 失败 -> 节点 1 成功，且再次识别同图直接命中节点 1 的缓存而不重打已坏的节点 0
+        (void) ImageDescriptionStore::clearAll();
+        config.image = {
+          {.api = apiFor(endpoint, "exhaust-image", 0)},
+          {.api = apiFor(endpoint, "image-good", 0)},
+        };
+        const auto firstDesc = co_await ImageDescriptionService::describe(endpoint + "/pixel", SessionId::group("100"));
+        require(firstDesc.has_value() && fixture.count("exhaust-image") == 1 && fixture.count("image-good") == 1,
+          "Image recognition did not fall back to second model");
+        const auto cachedDesc =
+          co_await ImageDescriptionService::describe(endpoint + "/pixel", SessionId::group("100"));
+        require(cachedDesc.has_value() && fixture.count("exhaust-image") == 1 && fixture.count("image-good") == 1,
+          "Image cache missed fallback model description on repeat media");
+
+        // 6. 核对口径 B（每次底层实际请求计入）的统计精确值
+        const auto stats = ModelStatsStore::getAllStats();
+        require(stats["routerJev"]["0"]["totalRequests"] == 2 && stats["routerJev"]["0"]["totalFailures"] == 2 &&
+                  stats["routerJev"]["1"]["totalRequests"] == 1 && stats["routerJev"]["1"]["totalFailures"] == 0,
+          "Router Jev per-attempt stats mismatch");
+        require(stats["routerLlm"]["0"]["totalRequests"] == 2 && stats["routerLlm"]["0"]["totalFailures"] == 2 &&
+                  stats["routerLlm"]["1"]["totalRequests"] == 1 && stats["routerLlm"]["1"]["totalFailures"] == 1 &&
+                  stats["routerLlm"]["2"]["totalRequests"] == 1 && stats["routerLlm"]["2"]["totalFailures"] == 0,
+          "Router LLM per-attempt stats mismatch");
+        require(stats["memory"]["0"]["totalRequests"] == 1 && stats["memory"]["0"]["totalFailures"] == 1 &&
+                  stats["memory"]["1"]["totalRequests"] == 1 && stats["memory"]["1"]["totalFailures"] == 0,
+          "Memory per-attempt stats mismatch");
+        require(stats["embedding"]["0"]["totalRequests"] == 1 && stats["embedding"]["0"]["totalFailures"] == 1 &&
+                  stats["embedding"]["1"]["totalRequests"] == 1 && stats["embedding"]["1"]["totalFailures"] == 0,
+          "Embedding per-attempt stats mismatch");
     }
 
     auto runTests(std::string endpoint, int &exitCode) -> drogon::Task<> {
@@ -366,6 +458,7 @@ namespace {
             auto &config = Config::instance();
             require(Database::instance().initialize(":memory:").has_value(), "test database failed");
             co_await testJevWindow(endpoint);
+            co_await testMultiSlotChainAndStats(endpoint);
             const json messages = json::array({{{"role", "user"}, {"content", "test"}}});
             const json cacheMessages = json::array({{{"role", "system"}, {"content", "system"}}, messages.front(),
               {{"role", "assistant"}, {"content", "previous reply"}}});
@@ -383,7 +476,7 @@ namespace {
             const json markedMessages =
               json::array({cacheMessages[0], {{"role", "user"}, {"content", "insoulforge:executor:group:123456"}},
                 cacheMessages[1], cacheMessages[2]});
-            for (const auto *role: {"executor", "executorFallback", "executorThinking", "router", "memory"}) {
+            for (const auto *role: {"executor", "executorThinking", "routerLlm", "memory"}) {
                 const std::string key = std::string("cache-") + role;
                 require((co_await LlmClient::requestChat(
                            "test", role, apiFor(endpoint, key), cacheParams, cacheMessages, {}, group))
@@ -391,7 +484,7 @@ namespace {
                   "cache request failed");
                 std::lock_guard lock(fixture.mutex);
                 const auto &body = fixture.bodies.at(key);
-                if (std::string_view(role) == "executor" || std::string_view(role) == "executorFallback") {
+                if (std::string_view(role) == "executor") {
                     require(body.at("prompt_cache_key") == "insoulforge:executor:group:123456",
                       "reply cache key is incorrect");
                     require(body.at("messages") == markedMessages, "session marker did not precede the original user");
@@ -470,25 +563,27 @@ namespace {
             require(frozenResponse.has_value() && fixture.count("frozen") == 2 && frozen.model == "changed",
               "running retries did not retain their configuration snapshot");
 
-            config.memory = apiFor(endpoint, "memory");
+            config.memory = {{.api = apiFor(endpoint, "memory")}};
             require((co_await LlmClient::requestMaintenance(messages, std::nullopt)).has_value() &&
                       fixture.count("memory") == 2,
               "maintenance ignored retry settings");
-            config.embedding = apiFor(endpoint, "embedding");
+            config.embedding = {apiFor(endpoint, "embedding")};
             require((co_await LlmClient::requestEmbedding("test")).has_value() && fixture.count("embedding") == 2,
               "embedding ignored retry settings");
             auto jev = apiFor(endpoint, "jev");
             require((co_await JevClient::requestSystemOne(jev, json::object(), json::object())).has_value() &&
                       fixture.count("jev") == 2,
-              "Jev ignored retry settings");
-            config.image = apiFor(endpoint, "image");
+              "Router Jev ignored retry settings");
+            config.image = {{.api = apiFor(endpoint, "image")}};
             const auto image =
               co_await ImageDescriptionService::ask("test", {endpoint + "/pixel"}, insoulforge::SessionId::group("0"));
             require(image.has_value() && fixture.count("image") == 2, "image question ignored retry settings");
             for (const auto *key: {"generation", "edit"}) {
-                static_cast<LLMApiConfig &>(config.imageGeneration) = apiFor(endpoint, key);
-                config.imageGeneration.apiType = "openai";
-                config.imageGeneration.editPath = "/edit-fixture";
+                ImageGenerationConfig imgCfg;
+                static_cast<LLMApiConfig &>(imgCfg) = apiFor(endpoint, key);
+                imgCfg.apiType = "openai";
+                imgCfg.editPath = "/edit-fixture";
+                config.imageGeneration = {imgCfg};
                 const std::vector<std::string> references =
                   std::string(key) == "edit" ? std::vector<std::string>{"data:image/png;base64,fixture"}
                                              : std::vector<std::string>{};
@@ -497,13 +592,14 @@ namespace {
                 require(result.image && result.source == result.image->id() && fixture.count(key) == 2,
                   "image generation/edit ignored retry settings");
             }
-            config.memory = apiFor(endpoint, "cancel", 3);
+            config.memory = {{.api = apiFor(endpoint, "cancel", 3)}, {.api = apiFor(endpoint, "cancel-backup", 0)}};
             auto control = std::make_shared<LlmClient::MaintenanceRequestControl>();
             trantor::EventLoop::getEventLoopOfCurrentThread()->runAfter(0.2, [control] { control->cancel(); });
             const auto cancelled =
               co_await LlmClient::requestMaintenance(messages, std::nullopt, "memory", std::nullopt, control);
-            require(!cancelled && cancelled.error().contains("取消") && fixture.count("cancel") == 1,
-              "cancelled maintenance retried its request or lost its cancellation reason");
+            require(!cancelled && cancelled.error().contains("取消") && fixture.count("cancel") == 1 &&
+                      fixture.count("cancel-backup") == 0,
+              "cancelled maintenance retried its request, switched to fallback, or lost its cancellation reason");
             {
                 std::lock_guard lock(fixture.mutex);
                 require(fixture.consistent, "retry body changed or local settings leaked");
@@ -548,8 +644,32 @@ int main() {
             callback(response);
             return;
         }
-        if (key == "router-window") {
+        if (key == "router-window" || key == "router-chain-good") {
             response->setBody(R"({"choices":[{"message":{"content":"{\"action\":\"skip\"}"}}]})");
+            callback(response);
+            return;
+        }
+        if (key == "router-bad-business") {
+            response->setBody(R"({"choices":[{"message":{"content":"not-a-router-json"}}]})");
+            callback(response);
+            return;
+        }
+        if (key == "memory-bad-business") {
+            response->setBody(R"({"choices":[{"message":{"content":"bad-memory-payload"}}]})");
+            callback(response);
+            return;
+        }
+        if (key == "memory-good") {
+            response->setBody(R"({"choices":[{"message":{"content":"valid-memory-payload"}}]})");
+            callback(response);
+            return;
+        }
+        if (key == "embedding-empty") {
+            response->setBody(R"({"data":[{"embedding":[]}]})");
+            callback(response);
+            return;
+        }
+        if (key == "embedding-good" || key == "image-good") {
             callback(response);
             return;
         }

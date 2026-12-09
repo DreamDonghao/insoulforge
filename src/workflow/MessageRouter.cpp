@@ -15,6 +15,7 @@
 #include <workflow/agent/llm/JevClient.hpp>
 #include <workflow/agent/llm/LlmClient.hpp>
 #include <workflow/agent/llm/prompts/PromptService.hpp>
+#include <workflow/agent/llm/usage/ModelStatsStore.hpp>
 #include <workflow/message/MessageRecord.hpp>
 #include <workflow/session/SessionStore.hpp>
 
@@ -144,10 +145,10 @@ namespace insoulforge::MessageRouter {
             return record;
         }
 
-        /// @brief 构建 Jev 与 Router LLM 共用的最近 N 条消息上下文。
+        /// @brief 构建 Router（Router Jev 与 Router LLM 共用）的最近 N 条消息上下文。
         [[nodiscard]] auto buildRouterContext(const json &snapshot) -> json {
             const auto windowSize =
-              static_cast<size_t>(std::max(1, Config::instance().jevWindowSize.load(std::memory_order_relaxed)));
+              static_cast<size_t>(std::max(1, Config::instance().routerWindowSize.load(std::memory_order_relaxed)));
             const size_t startIndex = snapshot.size() > windowSize ? snapshot.size() - windowSize : 0;
             const auto [spokeInWindow, silentCount] = computeBotSilence(snapshot, startIndex);
 
@@ -310,44 +311,70 @@ namespace insoulforge::MessageRouter {
               makeDecision(RouterDecision::Action::SKIP, "无需要判断的未处理入站消息"), sessionId);
         }
 
-        // 必须回复的硬规则优先于群自动回复开关、Jev 和 Router LLM。
+        // 必须回复的硬规则优先于群自动回复开关、Router Jev 和 Router LLM。
         if (!sessionId.isPrivate() && !SessionStore::getSessionConfig(sessionId).autoReply) {
             co_return makeDecision(RouterDecision::Action::SKIP, "本群已关闭自动回复");
         }
         const auto &config = Config::instance();
         const auto context = buildRouterContext(snapshot);
 
-        // 群聊先由 Jev 判断；无法确定时沿用原有 Router LLM。
-        if (const auto jev = sessionId.isPrivate() ? std::nullopt : config.enabledJevRoutingConfig();
-          jev && JevClient::isConfigured(jev->api)) {
-            const auto jevResponse =
-              co_await JevClient::requestSystemOne(jev->api, context, buildJevQuestions(), sessionId);
-            if (jevResponse) {
+        // 群聊若启用了 Router Jev，先按其模型数组顺序请求；未采纳或全部请求失败时交由独立的 Router LLM 通道判断。
+        if (!sessionId.isPrivate()) {
+            const auto jevConfigs = config.enabledRouterJevConfigs();
+            const auto jevQuestions = jevConfigs.empty() ? json{} : buildJevQuestions();
+            for (size_t index = 0; index < jevConfigs.size(); ++index) {
+                const auto &jev = jevConfigs[index];
+                if (!JevClient::isConfigured(jev.api)) {
+                    continue;
+                }
+                const auto jevResponse = co_await JevClient::requestSystemOne(
+                  jev.api, context, jevQuestions, sessionId, LlmClient::ModelSlot{.role = "routerJev", .index = index});
+                if (!jevResponse) {
+                    Logger::info(sessionId, "RouterJev",
+                      std::format("slot={} | choice=n/a | confidence=n/a | threshold={:.2f} | model={} | status=failed",
+                        index, jev.minConfidence, jev.api.model));
+                    continue;
+                }
                 const auto choice = JevClient::readChoice(
                   *jevResponse, std::string(kJevActionQuestion), {kJevActionSkip, kJevActionReply, kJevActionUnclear});
                 const auto confidence = JevClient::readConfidence(*jevResponse, std::string(kJevActionQuestion));
-                const auto action = choice ? classifyJevChoice(*choice, confidence, jev->minConfidence) : std::nullopt;
-                Logger::info(sessionId, "Jev",
-                  std::format("choice={} | confidence={} | threshold={:.2f} | model={} | fallback={}",
-                    choice.value_or("n/a"), confidence ? std::format("{:.4f}", *confidence) : "n/a", jev->minConfidence,
-                    getStr(*jevResponse, "model", jev->api.model), action ? "no" : "yes"));
+                const auto action = choice ? classifyJevChoice(*choice, confidence, jev.minConfidence) : std::nullopt;
+                Logger::info(sessionId, "RouterJev",
+                  std::format("slot={} | choice={} | confidence={} | threshold={:.2f} | model={} | adopted={}", index,
+                    choice.value_or("n/a"), confidence ? std::format("{:.4f}", *confidence) : "n/a", jev.minConfidence,
+                    getStr(*jevResponse, "model", jev.api.model), action ? "yes" : "no"));
                 if (action) {
                     co_return applySessionType(makeJevDecision(*jevResponse, *action), sessionId);
                 }
-            } else {
-                Logger::info(sessionId, "Jev",
-                  std::format("choice=n/a | confidence=n/a | threshold={:.2f} | model={} | fallback=yes",
-                    jev->minConfidence, jev->api.model));
+                break;
             }
         }
 
-        // 保持原有 fail-open 行为：LLM 请求失败或响应无效时仍尝试回复。
-        const auto response = co_await LlmClient::requestChat(
-          "Router", "router", config.router, config.routerParams, buildPrompt(sessionId, context), {}, sessionId);
-        if (!response) {
-            co_return applySessionType(makeDecision(RouterDecision::Action::REPLY, "Router 请求失败"), sessionId);
+        // Router LLM 按模型数组依次请求并校验业务决策 JSON；所有候选节点失败时保持原有 fail-open 行为。
+        const auto routerLlmConfigs = config.routerLlmConfigs();
+        const auto prompt = buildPrompt(sessionId, context);
+        bool anyRouterResponse = false;
+        for (size_t index = 0; index < routerLlmConfigs.size(); ++index) {
+            const auto &candidate = routerLlmConfigs[index];
+            if (!LlmClient::isConfigured(candidate.api)) {
+                continue;
+            }
+            const auto response = co_await LlmClient::requestChat("RouterLLM", "routerLlm", candidate.api,
+              candidate.params, prompt, {}, sessionId, LlmClient::ModelSlot{.role = "routerLlm", .index = index}, true);
+            if (!response) {
+                Logger::warn(sessionId, "RouterLLM", std::format("模型 #{} 请求失败，尝试下一候选模型", index + 1));
+                continue;
+            }
+            anyRouterResponse = true;
+            if (auto decision = parseDecision(*response)) {
+                ModelStatsStore::recordAttempt("routerLlm", index, true);
+                co_return applySessionType(std::move(*decision), sessionId);
+            }
+            ModelStatsStore::recordAttempt("routerLlm", index, false);
+            Logger::warn(sessionId, "RouterLLM", std::format("模型 #{} 响应决策格式无效，尝试下一候选模型", index + 1));
         }
-        co_return applySessionType(
-          parseDecision(*response).value_or(makeDecision(RouterDecision::Action::REPLY, "Router 响应无效")), sessionId);
+        co_return applySessionType(makeDecision(RouterDecision::Action::REPLY,
+                                     anyRouterResponse ? "Router LLM 响应无效" : "Router LLM 请求失败"),
+          sessionId);
     }
 } // namespace insoulforge::MessageRouter

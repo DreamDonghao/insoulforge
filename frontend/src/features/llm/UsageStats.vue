@@ -63,10 +63,12 @@ const fmtNum = (n: number): string => n.toLocaleString()
 const fmtPct = (n: number): string => n.toFixed(1) + '%'
 
 const roleLabels: Record<string, string> = {
-  router: 'Router',
-  jev: 'Jev',
+  routerLlm: 'Router LLM',
+  routerJev: 'Router Jev',
+  router: 'Router LLM',
+  jev: 'Router Jev',
   executor: '回复生成',
-  executorFallback: '备用模型',
+  executorFallback: '回复生成（备用）',
   executorThinking: '深度思考',
   memory: '记忆维护',
   image: '图片识别',
@@ -75,7 +77,7 @@ const roleLabels: Record<string, string> = {
 }
 const roleLabel = (role: string): string => roleLabels[role] || role || '未知'
 
-const supportsCache = (role: string): boolean => role === 'router' || role === 'executor'
+const supportsCache = (role: string): boolean => role === 'routerLlm' || role === 'router' || role === 'executor'
 
 // ----- 今日数据 -----
 

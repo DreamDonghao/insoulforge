@@ -110,43 +110,44 @@ test('failed prompt saves retain drafts; success only marks the submitted revisi
 })
 
 test('model save keeps edits made during a request and saves only the submitted revision', async () => {
-  const state = mount('llm/LLMModelForm', {name: 'executor', initialConfig: {model: 'old', maxTokens: 1024, temperature: 0.7, topP: 1, timeoutSeconds: 90, maxRetries: 3}})
-  state.llmConfig.model = 'submitted'
+  const state = mount('llm/LLMModelForm', {name: 'executor', initialModels: [{model: 'old', maxTokens: 1024, temperature: 0.7, topP: 1, timeoutSeconds: 90, maxRetries: 3}]})
+  state.activeConfig.model = 'submitted'
   let finish
   globalThis.fetch = () => new Promise(resolve => { finish = resolve })
   const pending = state.saveLLMConfig()
-  state.llmConfig.model = 'later edit'
+  await vue.nextTick()
+  state.activeConfig.model = 'later edit'
   finish(response({success: true}))
   await pending
-  assert.equal(state.llmConfig.model, 'later edit')
+  assert.equal(state.activeConfig.model, 'later edit')
   assert.equal(state.dirty, true)
 })
 
-test('switching model groups or variants protects the active form', async () => {
+test('switching model categories or Router channels protects the active form', async () => {
+  globalThis.fetch = async url => url === '/admin/api/llm-request-stats'
+    ? response({stats: {}})
+    : response({routerJevEnabled: false, routerLlm: [{model: 'r'}], routerJev: [{model: 'j'}], executor: [{model: 'e'}], memory: [{model: 'm'}]})
   const state = mount('llm/LLMConfig')
   await flush()
-  assert.deepEqual(state.modelVariants.map(tab => tab.key), ['router', 'jev'])
-  assert.ok(!state.modelTabs.some(tab => tab.key === 'jev'))
+  assert.deepEqual(state.routerChannels.map(tab => tab.key), ['routerLlm', 'routerJev'])
+  assert.ok(!state.modelTabs.some(tab => tab.key === 'routerJev'))
   state.modelForm = {dirty: true, saving: false}
-  const selector = {value: 'jev'}
-  state.changeVariant({currentTarget: selector})
-  assert.equal(state.activeModel, 'router')
-  assert.equal(selector.value, 'router')
-  state.selectModel('executor')
-  assert.equal(state.selectedLLM, 'router')
+  const radio = {value: 'routerJev', checked: true}
+  state.changeRouterChannel({currentTarget: radio})
+  assert.equal(state.activeRole, 'routerLlm')
+  assert.equal(radio.checked, false)
+  state.selectCategory('executor')
+  assert.equal(state.selectedCategory, 'router')
   confirmResult = true
-  selector.value = 'jev'
-  state.changeVariant({currentTarget: selector})
-  assert.equal(state.activeModel, 'jev')
-  state.selectModel('executor')
-  assert.equal(state.selectedLLM, 'executor')
-  assert.equal(state.activeModel, 'executor')
-  assert.deepEqual(state.modelVariants.map(tab => tab.key), ['executor', 'executorFallback'])
+  radio.checked = true
+  state.changeRouterChannel({currentTarget: radio})
+  assert.equal(state.activeRole, 'routerJev')
+  state.selectCategory('executor')
+  assert.equal(state.selectedCategory, 'executor')
+  assert.equal(state.activeRole, 'executor')
   state.modelForm = {dirty: false, saving: true}
-  state.selectVariant('executorFallback')
-  assert.equal(state.activeModel, 'executor')
-  state.selectModel('memory')
-  assert.equal(state.selectedLLM, 'executor')
+  state.selectCategory('memory')
+  assert.equal(state.selectedCategory, 'executor')
 })
 
 test('tool close rejects losing changes; successful save closes without asking to discard', async () => {

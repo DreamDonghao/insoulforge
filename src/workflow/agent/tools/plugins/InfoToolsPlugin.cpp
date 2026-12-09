@@ -9,6 +9,7 @@
 #include <infrastructure/logging/Logger.hpp>
 #include <workflow/EventWorkflow.hpp>
 #include <workflow/agent/llm/LlmClient.hpp>
+#include <workflow/agent/llm/usage/ModelStatsStore.hpp>
 #include <workflow/agent/memory/LongTermMemory.hpp>
 #include <workflow/agent/tools/ToolArgument.hpp>
 #include <workflow/agent/tools/ToolRegistry.hpp>
@@ -59,14 +60,17 @@ namespace insoulforge {
               {"required", {"question", "images"}}},
             .handler = [](json args, ToolCallContext ctx) -> drogon::Task<std::string> {
                 const auto &question = atOrNull(args, "question");
-                if (!question.is_string() || trim(question.get<std::string>()).empty())
+                if (!question.is_string() || trim(question.get<std::string>()).empty()) {
                     co_return std::string("ask_images 需要非空字符串 question，请提供具体问题和必要背景。");
+                }
                 const auto &images = atOrNull(args, "images");
-                if (!images.is_array() || images.empty())
+                if (!images.is_array() || images.empty()) {
                     co_return std::string("images 必须是非空图片引用数组。");
+                }
                 auto urls = ImageReferences::resolve(images, ctx);
-                if (!urls)
+                if (!urls) {
                     co_return urls.error();
+                }
                 const auto result = co_await ImageDescriptionService::ask(
                   question.get<std::string>(), std::move(*urls), ctx.requireSession());
                 co_return result ? "【原图问答结果】\n" + *result : result.error();
@@ -88,16 +92,19 @@ namespace insoulforge {
               {"required", {"group_id"}}},
             .handler = [](const json args, ToolCallContext) -> drogon::Task<std::string> {
                 const auto groupId = groupIdArgument(args);
-                if (!groupId)
+                if (!groupId) {
                     co_return groupId.error();
-                if (!SessionStore::isSessionEnabled(*groupId))
+                }
+                if (!SessionStore::isSessionEnabled(*groupId)) {
                     co_return std::format("目标群 {} 未在后台启用，无法读取消息", *groupId);
+                }
 
                 json messages = json::array();
                 if (const auto records = EventWorkflow::instance().getSessionMessages(*groupId)) {
                     for (const auto &record: *records) {
-                        if (auto projected = SharedConversationContext::projectMessage(record))
+                        if (auto projected = SharedConversationContext::projectMessage(record)) {
                             messages.push_back(std::move(*projected));
+                        }
                     }
                 }
                 const json result = {{"session", {{"type", "group"}, {"group_id", groupId->targetId()},
@@ -127,8 +134,9 @@ namespace insoulforge {
             .parameters = memoryParams,
             .handler = [](const json args, const ToolCallContext ctx) -> drogon::Task<std::string> {
                 const std::string query = argString(args, "query");
-                if (query.empty())
+                if (query.empty()) {
                     co_return std::string("请提供回忆关键词");
+                }
 
                 const SessionId &sessionId = ctx.requireSession();
                 const auto result = co_await LongTermMemory::searchMemory(query, 3, sessionId);
@@ -171,23 +179,36 @@ namespace insoulforge {
                 }
                 const auto question = value.get<std::string>();
 
-                json messages = json::array({{{"role", "system"}, {"content", buildThinkingSystemPrompt()}},
+                const json messages = json::array({{{"role", "system"}, {"content", buildThinkingSystemPrompt()}},
                   {{"role", "user"}, {"content", question}}});
 
-                const auto &config = Config::instance();
-                const auto respJson = co_await LlmClient::requestChat("深度思考", "executorThinking",
-                  config.executorThinking, config.executorThinkingParams, std::move(messages), {}, sessionId);
-                if (!respJson) {
-                    co_return std::string("深度思考暂时不可用，请直接根据已有信息回复");
-                }
-
-                // 答案在 content；个别思考模型异常时仅输出 reasoning_content，兜底取用
-                const json &message = atOrNull((*respJson)["choices"][0], "message");
+                const auto thinkingConfigs = Config::instance().executorThinkingConfigs();
                 std::string content;
-                if (message.contains("content") && !message["content"].is_null()) {
-                    content = jsonToString(message["content"]);
-                } else if (message.contains("reasoning_content") && !message["reasoning_content"].is_null()) {
-                    content = jsonToString(message["reasoning_content"]);
+                for (size_t index = 0; index < thinkingConfigs.size(); ++index) {
+                    const auto &candidate = thinkingConfigs[index];
+                    if (!LlmClient::isConfigured(candidate.api)) {
+                        continue;
+                    }
+                    const auto respJson = co_await LlmClient::requestChat("深度思考", "executorThinking", candidate.api,
+                      candidate.params, messages, {}, sessionId,
+                      LlmClient::ModelSlot{.role = "executorThinking", .index = index}, true);
+                    if (!respJson) {
+                        continue;
+                    }
+
+                    // 答案在 content；个别思考模型异常时仅输出 reasoning_content，兜底取用
+                    const json &message = atOrNull((*respJson)["choices"][0], "message");
+                    if (message.contains("content") && !message["content"].is_null()) {
+                        content = jsonToString(message["content"]);
+                    } else if (message.contains("reasoning_content") && !message["reasoning_content"].is_null()) {
+                        content = jsonToString(message["reasoning_content"]);
+                    }
+                    if (content.empty()) {
+                        ModelStatsStore::recordAttempt("executorThinking", index, false);
+                        continue;
+                    }
+                    ModelStatsStore::recordAttempt("executorThinking", index, true);
+                    break;
                 }
                 if (content.empty()) {
                     co_return std::string("深度思考暂时不可用，请直接根据已有信息回复");

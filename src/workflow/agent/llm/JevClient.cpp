@@ -1,5 +1,5 @@
 /// @file JevClient.cpp
-/// @brief Jev（TypeSafe AI System One）客户端 - 实现
+/// @brief Router Jev（TypeSafe AI System One）客户端 - 实现
 
 #include <algorithm>
 #include <format>
@@ -10,6 +10,7 @@
 #include <infrastructure/logging/Logger.hpp>
 #include <workflow/agent/llm/JevClient.hpp>
 #include <workflow/agent/llm/LlmClient.hpp>
+#include <workflow/agent/llm/usage/ModelStatsStore.hpp>
 
 namespace insoulforge::JevClient {
     namespace {
@@ -25,37 +26,50 @@ namespace insoulforge::JevClient {
         return !api.baseUrl.empty() && !api.path.empty() && !api.model.empty() && !api.apiKey.empty();
     }
 
-    auto requestSystemOne(LLMApiConfig api, json state, json questions, const std::optional<SessionId> sessionId)
-      -> drogon::Task<std::expected<json, std::string>> {
+    auto requestSystemOne(LLMApiConfig api, json state, json questions, const std::optional<SessionId> sessionId,
+      const std::optional<LlmClient::ModelSlot> slot) -> drogon::Task<std::expected<json, std::string>> {
         if (!isConfigured(api)) {
-            Logger::warn(sessionId, "Jev", "未配置服务地址、请求路径、模型名或密钥，跳过请求");
-            co_return std::unexpected("Jev 模型配置不完整");
+            Logger::warn(sessionId, "RouterJev", "未配置服务地址、请求路径、模型名或密钥，跳过请求");
+            co_return std::unexpected("Router Jev 模型配置不完整");
         }
 
         json body{{"state", std::move(state)}, {"model", api.model}, {"questions", std::move(questions)}};
 
-        const auto resp = co_await LlmClient::sendModelRequest("Jev", api, std::move(body), sessionId);
+        const auto resp =
+          co_await LlmClient::sendModelRequest("RouterJev", api, std::move(body), sessionId, true, {}, slot);
         if (!resp) {
-            Logger::warn(sessionId, "Jev", "网络异常");
+            if (slot) {
+                ModelStatsStore::recordAttempt(slot->role, slot->index, false);
+            }
+            Logger::warn(sessionId, "RouterJev", "网络异常");
             co_return std::unexpected(resp.error());
         }
 
         if ((*resp)->getStatusCode() != drogon::k200OK) {
+            if (slot) {
+                ModelStatsStore::recordAttempt(slot->role, slot->index, false);
+            }
             const i32 status = static_cast<i32>((*resp)->getStatusCode());
             const std::string respBody = std::string((*resp)->getBody()).substr(0, kErrorBodyMaxChars);
-            Logger::error(sessionId, "Jev", std::format("请求失败: status={} body={}", status, respBody));
-            co_return std::unexpected(std::format("Jev HTTP 请求失败: status={}", status));
+            Logger::error(sessionId, "RouterJev", std::format("请求失败: status={} body={}", status, respBody));
+            co_return std::unexpected(std::format("Router Jev HTTP 请求失败: status={}", status));
         }
 
         json parsed;
         if (!tryParseJson((*resp)->body(), parsed)) {
-            Logger::error(sessionId, "Jev", "响应 JSON 解析失败");
-            co_return std::unexpected("Jev 响应 JSON 解析失败");
+            if (slot) {
+                ModelStatsStore::recordAttempt(slot->role, slot->index, false);
+            }
+            Logger::error(sessionId, "RouterJev", "响应 JSON 解析失败");
+            co_return std::unexpected("Router Jev 响应 JSON 解析失败");
         }
 
         if (const json &answers = atOrNull(parsed, "answers"); !answers.is_object() || answers.empty()) {
-            Logger::error(sessionId, "Jev", "响应缺少 answers 或为空对象");
-            co_return std::unexpected("Jev 响应缺少非空 answers 对象");
+            if (slot) {
+                ModelStatsStore::recordAttempt(slot->role, slot->index, false);
+            }
+            Logger::error(sessionId, "RouterJev", "响应缺少 answers 或为空对象");
+            co_return std::unexpected("Router Jev 响应缺少非空 answers 对象");
         }
 
         // Jev 与聊天模型的用量字段不同，只转换记账所需的字段。
@@ -63,7 +77,10 @@ namespace insoulforge::JevClient {
         const i32 outputTokens = getInt(atOrNull(parsed, "usage"), "output_tokens");
         const json usageForAccounting = {{"usage", {{"prompt_tokens", inputTokens}, {"completion_tokens", outputTokens},
                                                      {"total_tokens", inputTokens + outputTokens}}}};
-        LlmClient::logUsage(usageForAccounting, getStr(parsed, "model", api.model), "jev", sessionId);
+        LlmClient::logUsage(usageForAccounting, getStr(parsed, "model", api.model), "routerJev", sessionId);
+        if (slot) {
+            ModelStatsStore::recordAttempt(slot->role, slot->index, true);
+        }
 
         co_return parsed;
     }

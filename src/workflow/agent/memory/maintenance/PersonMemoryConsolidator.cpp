@@ -16,14 +16,16 @@
 namespace insoulforge {
     namespace {
         auto validProfile(const json &profile) -> bool {
-            if (!profile.is_object())
+            if (!profile.is_object()) {
                 return false;
+            }
             for (const auto *field: {"profile", "relationship", "recent_interactions"}) {
                 if (const auto &items = atOrNull(profile, field);
                   !items.is_array() || !std::ranges::all_of(items, [](const json &item) -> bool {
                       return item.is_string() && !trim(item.get_ref<const std::string &>()).empty();
-                  }))
+                  })) {
                     return false;
+                }
             }
             return true;
         }
@@ -126,20 +128,24 @@ namespace insoulforge {
     auto PersonMemoryConsolidator::dueDay(const std::time_t now, const PersonMemoryStore::DailyState &state)
       -> std::optional<std::string> {
         std::tm local{};
-        if (!localtime_r(&now, &local))
+        if (!localtime_r(&now, &local)) {
             return std::nullopt;
+        }
         if (local.tm_hour < 3) {
-            if (state.completedDay.empty() && state.runningDay.empty())
+            if (state.completedDay.empty() && state.runningDay.empty()) {
                 return std::nullopt;
+            }
             --local.tm_mday;
             local.tm_hour = 12;
             local.tm_isdst = -1;
-            if (std::mktime(&local) == -1)
+            if (std::mktime(&local) == -1) {
                 return std::nullopt;
+            }
         }
         std::array<char, 11> day{};
-        if (!std::strftime(day.data(), day.size(), "%Y-%m-%d", &local))
+        if (!std::strftime(day.data(), day.size(), "%Y-%m-%d", &local)) {
             return std::nullopt;
+        }
         const std::string date(day.data());
         return state.completedDay >= date ? std::nullopt : std::optional{date};
     }
@@ -147,10 +153,12 @@ namespace insoulforge {
     void PersonMemoryConsolidator::start(trantor::EventLoop &loop) {
         {
             std::lock_guard lock(m_mutex);
-            if (m_loop)
+            if (m_loop) {
                 return;
-            if (m_requestControl->isCancelled())
+            }
+            if (m_requestControl->isCancelled()) {
                 m_requestControl = std::make_shared<LlmClient::MaintenanceRequestControl>();
+            }
             m_loop = &loop;
             m_timer = loop.runEvery(60.0, [this] -> void { poll(); });
         }
@@ -177,12 +185,14 @@ namespace insoulforge {
             std::optional<PersonMemoryStore::PendingSnapshot> snapshot;
             {
                 std::lock_guard lock(m_mutex);
-                if (control->isCancelled())
+                if (control->isCancelled()) {
                     co_return Result::Stopped;
+                }
                 snapshot = PersonMemoryStore::pendingSnapshot(userId, includeExisting);
             }
-            if (!snapshot)
+            if (!snapshot) {
                 co_return Result::NoMemory;
+            }
             // GCC 13 对 co_await 参数中的嵌套初始化列表有兼容性问题，先构建命名对象。
             const auto &config = Config::instance();
             const auto limits = std::format("\n\n## 本次目标篇幅\n\n- 人物档案：单条最多 {} 字，合计最多 {} 字。\n"
@@ -200,21 +210,30 @@ namespace insoulforge {
                                        "聊天中有人提到这个名称时，结合上下文判断是不是在说机器人，不要只看名字。";
             const json messages = json::array(
               {{{"role", "system"}, {"content", prompt}}, {{"role", "user"}, {"content", snapshot->profile.dump()}}});
-            const auto result =
-              co_await LlmClient::requestMaintenance(messages, std::nullopt, "memory", std::nullopt, control);
+            std::optional<json> parsedProfile;
+            const auto validateConsolidation = [&](const std::string &rawText) -> std::optional<std::string> {
+                std::string payload;
+                json candidate;
+                if (!tryExtractJsonObject(rawText, payload) || !tryParseJson(payload, candidate) ||
+                    !validProfile(candidate)) {
+                    return std::string("人物整理输出 JSON 格式无效");
+                }
+                parsedProfile = std::move(candidate);
+                return std::nullopt;
+            };
+            const auto result = co_await LlmClient::requestMaintenance(
+              messages, std::nullopt, "memory", std::nullopt, control, validateConsolidation);
             // 与 stop() 互斥，检查取消状态后才允许读取或提交数据库。
             std::lock_guard lock(m_mutex);
-            if (control->isCancelled())
+            if (control->isCancelled()) {
                 co_return Result::Stopped;
-            std::string payload;
-            json profile;
-            if (!result || !tryExtractJsonObject(*result, payload) || !tryParseJson(payload, profile) ||
-                !validProfile(profile)) {
+            }
+            if (!result || !parsedProfile) {
                 Logger::warn(
                   std::nullopt, "Memory", std::format("人物整理失败，保留原记忆与待整理条目: userId={}", userId));
                 co_return Result::Failed;
             }
-            PersonMemoryStore::applyConsolidation(*snapshot, profile);
+            PersonMemoryStore::applyConsolidation(*snapshot, *parsedProfile);
             co_return Result::Updated;
         } catch (const PersonMemoryStore::ConsolidationConflict &error) {
             Logger::warn(std::nullopt, "Memory", std::format("人物整理未提交: userId={}, {}", userId, error.what()));
@@ -269,23 +288,31 @@ namespace insoulforge {
               tokens > 0 ? std::min(100.0, 100.0 * static_cast<f64>(target) / tokens) : 100.0);
             const auto messages =
               json::array({{{"role", "system"}, {"content", prompt}}, {{"role", "user"}, {"content", input.dump()}}});
-            const auto result =
-              co_await LlmClient::requestMaintenance(messages, std::nullopt, "memory", std::nullopt, control);
+            std::optional<json> parsedProfile;
+            const auto validateCompression = [&](const std::string &rawText) -> std::optional<std::string> {
+                std::string payload;
+                json candidate;
+                if (!tryExtractJsonObject(rawText, payload) || !tryParseJson(payload, candidate) ||
+                    !validProfile(candidate) ||
+                    (candidate["profile"].empty() && candidate["relationship"].empty() &&
+                      candidate["recent_interactions"].empty())) {
+                    return std::string("人物压缩输出 JSON 格式无效或全部为空");
+                }
+                parsedProfile = std::move(candidate);
+                return std::nullopt;
+            };
+            const auto result = co_await LlmClient::requestMaintenance(
+              messages, std::nullopt, "memory", std::nullopt, control, validateCompression);
             std::lock_guard lock(m_mutex);
             if (control->isCancelled()) {
                 co_return Result::Stopped;
             }
-            std::string payload;
-            json profile;
-            if (!result || !tryExtractJsonObject(*result, payload) || !tryParseJson(payload, profile) ||
-                !validProfile(profile) ||
-                (profile["profile"].empty() && profile["relationship"].empty() &&
-                  profile["recent_interactions"].empty())) {
+            if (!result || !parsedProfile) {
                 Logger::warn(std::nullopt, "Memory",
                   std::format("人物压缩失败，保留原内容: userId={}, tokens={}", userId, tokens));
                 co_return Result::Failed;
             }
-            const auto saved = PersonMemoryStore::applyCompression(*snapshot, profile);
+            const auto saved = PersonMemoryStore::applyCompression(*snapshot, *parsedProfile);
             Logger::info(std::nullopt, "Memory",
               std::format("人物压缩结束: userId={}, before={}, after={}, saved={}", userId, tokens,
                 getInt(PersonMemoryStore::getPerson(userId), "estimated_tokens"), saved));
@@ -308,10 +335,12 @@ namespace insoulforge {
         std::shared_ptr<LlmClient::MaintenanceRequestControl> control;
         {
             std::lock_guard lock(m_mutex);
-            if (m_requestControl->isCancelled())
+            if (m_requestControl->isCancelled()) {
                 co_return Result::Stopped;
-            if (m_busy)
+            }
+            if (m_busy) {
                 co_return Result::Busy;
+            }
             m_busy = true;
             control = m_requestControl;
         }
@@ -330,8 +359,9 @@ namespace insoulforge {
         std::shared_ptr<LlmClient::MaintenanceRequestControl> control;
         {
             std::lock_guard lock(m_mutex);
-            if (m_requestControl->isCancelled() || m_busy)
+            if (m_requestControl->isCancelled() || m_busy) {
                 co_return;
+            }
             m_busy = true;
             control = m_requestControl;
         }
@@ -341,12 +371,14 @@ namespace insoulforge {
             std::vector<UserId> people;
             {
                 std::lock_guard lock(m_mutex);
-                if (control->isCancelled())
+                if (control->isCancelled()) {
                     co_return;
+                }
                 state = PersonMemoryStore::dailyState();
                 const auto date = dueDay(now, state);
-                if (!date)
+                if (!date) {
                     co_return;
+                }
                 state.runningDay = *date;
                 PersonMemoryStore::saveDailyState(state);
                 people = PersonMemoryStore::pendingPeople();
@@ -390,8 +422,9 @@ namespace insoulforge {
             }
             {
                 std::lock_guard lock(m_mutex);
-                if (control->isCancelled())
+                if (control->isCancelled()) {
                     co_return;
+                }
                 state.completedDay = state.runningDay;
                 state.runningDay.clear();
                 PersonMemoryStore::saveDailyState(state);

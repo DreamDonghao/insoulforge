@@ -143,46 +143,52 @@ test('memory validation preserves invalid drafts and reports both numeric and de
   assert.equal(state.isDirty(), false)
   state.memoryConfig.contextWindowLimit = ''
   state.memoryConfig.memorySummaryBatchSize = 101
-  state.memoryConfig.jevWindowSize = 0
+  state.memoryConfig.routerWindowSize = 0
   state.memoryConfig.longTermRecallThreshold = 1
   await state.saveMemoryConfig()
   assert.equal(posts, 0)
   assert.equal(state.memoryConfig.contextWindowLimit, '')
   assert.equal(focused[0], 'memory-contextWindowLimit')
-  for (const key of ['contextWindowLimit','memorySummaryBatchSize','jevWindowSize','longTermRecallThreshold']) assert.ok(state.errors[`memory-${key}`])
-  Object.assign(state.memoryConfig, {contextWindowLimit: 100, memorySummaryBatchSize: 50, jevWindowSize: 10, longTermRecallThreshold: 0.65})
+  for (const key of ['contextWindowLimit','memorySummaryBatchSize','routerWindowSize','longTermRecallThreshold']) assert.ok(state.errors[`memory-${key}`])
+  Object.assign(state.memoryConfig, {contextWindowLimit: 100, memorySummaryBatchSize: 50, routerWindowSize: 10, longTermRecallThreshold: 0.65})
   await state.saveMemoryConfig()
   assert.equal(posts, 1)
   assert.equal(state.isDirty(), false)
 })
 
-test('model numeric validation runs before requests, allows fractional sampling, and uses unique IDs', async () => {
-  const state = mount('llm/LLMModelForm', {name: 'executor', initialConfig: modelConfig()})
-  observeFocus()
+test('model numeric validation runs across priority slots, allows fractional sampling, and uses unique IDs', async () => {
+  const state = mount('llm/LLMModelForm', {name: 'executor', initialModels: [modelConfig(), modelConfig()]})
+  const focused = observeFocus()
   let posts = 0
   globalThis.fetch = async () => { posts++; return response({success: true}) }
-  state.llmConfig.timeoutSeconds = 0
-  state.llmConfig.maxRetries = 1.5
+  state.activeConfig.timeoutSeconds = 0
+  state.activeConfig.maxRetries = 1.5
   await state.saveLLMConfig()
   assert.equal(posts, 0)
-  assert.ok(state.errors['model-executor-timeoutSeconds'])
-  assert.ok(state.errors['model-executor-maxRetries'])
-  assert.equal(state.fieldAttrs('model-executor-timeoutSeconds')['aria-invalid'], true)
-  assert.match(state.fieldAttrs('model-executor-timeoutSeconds')['aria-describedby'], /-error/)
-  Object.assign(state.llmConfig, {timeoutSeconds: 90, maxRetries: 0, temperature: 0.75, topP: 0.95})
+  assert.ok(state.errors['model-executor-0-timeoutSeconds'])
+  assert.ok(state.errors['model-executor-0-maxRetries'])
+  assert.equal(state.fieldAttrs('model-executor-0-timeoutSeconds')['aria-invalid'], true)
+  assert.match(state.fieldAttrs('model-executor-0-timeoutSeconds')['aria-describedby'], /-error/)
+  Object.assign(state.activeConfig, {timeoutSeconds: 90, maxRetries: 0, temperature: 0.75, topP: 0.95})
+  state.models[1].timeoutSeconds = 0
+  await state.saveLLMConfig()
+  assert.equal(posts, 0)
+  assert.equal(state.activeSlot, 1)
+  assert.equal(focused.at(-1), 'model-executor-1-timeoutSeconds')
+  state.models[1].timeoutSeconds = 60
   await state.saveLLMConfig()
   assert.equal(posts, 1)
-  const fallback = mount('llm/LLMModelForm', {name: 'executorFallback', initialConfig: modelConfig()})
-  assert.notEqual(state.fieldId('model'), fallback.fieldId('model'))
+  const routerLlm = mount('llm/LLMModelForm', {name: 'routerLlm', initialModels: [modelConfig()]})
+  assert.notEqual(state.fieldId('model'), routerLlm.fieldId('model'))
 })
 
 test('hidden model generation parameters are omitted from requests', async () => {
-  const state = mount('llm/LLMModelForm', {name: 'embedding', initialConfig: {...modelConfig(), maxTokens: 'invalid hidden value'}})
+  const state = mount('llm/LLMModelForm', {name: 'embedding', initialModels: [{...modelConfig(), maxTokens: 'invalid hidden value'}]})
   let submitted
   globalThis.fetch = async (_url, options) => { submitted = JSON.parse(options.body); return response({success: true}) }
   await state.saveLLMConfig()
-  assert.equal('maxTokens' in submitted, false)
-  assert.equal('temperature' in submitted, false)
+  assert.equal('maxTokens' in submitted.models[0], false)
+  assert.equal('temperature' in submitted.models[0], false)
 })
 
 test('tool JSON errors stay at the schema field and corrected drafts submit once', async () => {

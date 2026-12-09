@@ -41,8 +41,9 @@ namespace insoulforge {
             std::unordered_set<UserId> participants;
             for (const auto &record: records) {
                 if (const auto userId = UserId::parse(getStr(atOrNull(record, "sender"), "user_id"));
-                  userId && userId->toString() != "self" && userId->toString() != "system")
+                  userId && userId->toString() != "self" && userId->toString() != "system") {
                     participants.insert(*userId);
+                }
             }
             const bool affinityEnabled = Config::instance().affinityEnabled.load(std::memory_order_relaxed);
             std::string prompt = std::string(R"(# 人物记忆提取器
@@ -85,7 +86,7 @@ namespace insoulforge {
 - 不为机器人自己或系统账号建立人物记忆。
 
 )";
-            if (affinityEnabled)
+            if (affinityEnabled) {
                 prompt += R"(## 好感度
 
 记忆与好感度分别判断，可以只输出其中一种，也可以都不输出。
@@ -100,6 +101,7 @@ namespace insoulforge {
 “补充上下文”不能用于调整好感度。
 
 )";
+            }
             prompt += R"(## 信息来源
 
 - 只从“待提取消息”中提取记忆。
@@ -126,8 +128,9 @@ namespace insoulforge {
             prompt += std::format("- `conversation_summary`：字符串，概括本批消息聊了什么，不能为空，最多 {} 字。\n"
                                   "- `memories`：人物记忆数组。没有值得记录的人物信息时返回 `[]`。\n",
               summaryMaxChars);
-            if (affinityEnabled)
+            if (affinityEnabled) {
                 prompt += "- `affinity_changes`：好感度变化数组。没有明显变化时返回 `[]`。\n";
+            }
             prompt += affinityEnabled ? "\n以上三个字段都必须提供。\n" : "\n以上两个字段都必须提供。\n";
             prompt += std::format(R"(
 ### 人物记忆格式
@@ -141,7 +144,7 @@ namespace insoulforge {
 没有值得记录的内容时，不输出该用户，不使用空字符串占位。
 )",
               entryMaxChars);
-            if (affinityEnabled)
+            if (affinityEnabled) {
                 prompt += R"(
 ### 好感度格式
 
@@ -154,12 +157,15 @@ namespace insoulforge {
 没有明显变化时，不输出该用户。
 人物记忆与好感度变化涉及的人可以不同，不要为了填充记忆而编造内容。
 )";
+            }
             json example = {{"conversation_summary", "大家讨论了周六钓鱼的安排，地点尚未确定。"},
               {"memories", {{{"user_id", "123456"}, {"entries", {"喜欢飞钓"}}}}}};
-            if (affinityEnabled)
+            if (affinityEnabled) {
                 example["affinity_changes"] = json::array();
+            }
             prompt += "\n### 完整示例\n\n" + example.dump(2) +
-              "\n\n示例只说明格式，不要照抄内容。\n即使人物记忆数组为空，也必须根据本批消息生成 conversation_summary。\n";
+                      "\n\n示例只说明格式，不要照抄内容。\n即使人物记忆数组为空，也必须根据本批消息生成 "
+                      "conversation_summary。\n";
             prompt += "\n字数是生成目标，不是最低字数。尽量精简，不凑字数，保留完整语义。\n";
             const json messages = json::array({
               {{"role", "system"}, {"content", prompt}},
@@ -167,51 +173,65 @@ namespace insoulforge {
                 {"content", "=== 待提取消息 ===\n" + dumpJson(records) + "\n=== 补充上下文（不得提取） ===\n" +
                               dumpJson(context) + "\n\n请输出提取结果 JSON："}},
             });
-            const auto parsed = parseLlmJson(co_await LlmClient::requestMaintenance(messages, sessionId), "记忆提取");
-            if (!parsed) {
-                co_return std::unexpected(parsed.error());
-            }
-            const json &values = atOrNull(*parsed, "memories");
-            const auto &affinity = atOrNull(*parsed, "affinity_changes");
-            if (!values.is_array() || (affinityEnabled && !affinity.is_array())) {
-                co_return std::unexpected("记忆提取: 缺少 memories 或 affinity_changes 数组");
-            }
-            const auto &summary = atOrNull(*parsed, "conversation_summary");
-            if (!summary.is_string() || trim(summary.get_ref<const std::string &>()).empty()) {
-                co_return std::unexpected("记忆提取: 缺少有效的 conversation_summary");
-            }
-            MemoryMaintenanceResult result;
-            result.conversationSummary = trim(summary.get<std::string>());
-            std::set<std::pair<UserId, std::string>> seenEntries;
-            for (const json &value: values) {
-                const auto userId = UserId::parse(getStr(value, "user_id"));
-                if (!value.is_object() || !userId || !participants.contains(*userId) ||
-                    !atOrNull(value, "entries").is_array()) {
-                    co_return std::unexpected("记忆提取: 人物记忆格式或用户 ID 归属无效");
+            std::optional<MemoryMaintenanceResult> parsedResult;
+            const auto parseAttempt = [&](const std::string &rawText) -> std::optional<std::string> {
+                const auto parsed = parseLlmJson(std::expected<std::string, std::string>{rawText}, "记忆提取");
+                if (!parsed) {
+                    return parsed.error();
                 }
-                for (const auto &entry: value["entries"]) {
-                    if (!entry.is_string())
-                        co_return std::unexpected("记忆提取: 人物记忆条目必须为字符串");
-                    if (auto content = trim(entry.get<std::string>());
-                      !content.empty() && seenEntries.emplace(*userId, content).second) {
-                        result.personEntries.push_back({.userId = *userId, .content = std::move(content)});
+                const json &values = atOrNull(*parsed, "memories");
+                const auto &affinity = atOrNull(*parsed, "affinity_changes");
+                if (!values.is_array() || (affinityEnabled && !affinity.is_array())) {
+                    return std::string("记忆提取: 缺少 memories 或 affinity_changes 数组");
+                }
+                const auto &summary = atOrNull(*parsed, "conversation_summary");
+                if (!summary.is_string() || trim(summary.get_ref<const std::string &>()).empty()) {
+                    return std::string("记忆提取: 缺少有效的 conversation_summary");
+                }
+                MemoryMaintenanceResult candidateResult;
+                candidateResult.conversationSummary = trim(summary.get<std::string>());
+                std::set<std::pair<UserId, std::string>> seenEntries;
+                for (const json &value: values) {
+                    const auto userId = UserId::parse(getStr(value, "user_id"));
+                    if (!value.is_object() || !userId || !participants.contains(*userId) ||
+                        !atOrNull(value, "entries").is_array()) {
+                        return std::string("记忆提取: 人物记忆格式或用户 ID 归属无效");
+                    }
+                    for (const auto &entry: value["entries"]) {
+                        if (!entry.is_string()) {
+                            return std::string("记忆提取: 人物记忆条目必须为字符串");
+                        }
+                        if (auto content = trim(entry.get<std::string>());
+                          !content.empty() && seenEntries.emplace(*userId, content).second) {
+                            candidateResult.personEntries.push_back({.userId = *userId, .content = std::move(content)});
+                        }
                     }
                 }
-            }
-            if (!affinityEnabled)
-                co_return result;
-            std::unordered_set<UserId> seenAffinity;
-            for (const auto &value: affinity) {
-                const auto userId = UserId::parse(getStr(value, "user_id"));
-                const auto &delta = atOrNull(value, "delta");
-                if (!value.is_object() || !userId || !participants.contains(*userId) || !delta.is_number_integer() ||
-                    !seenAffinity.insert(*userId).second) {
-                    co_return std::unexpected("记忆提取: 好感度格式或用户 ID 归属无效，或存在重复项");
+                if (affinityEnabled) {
+                    std::unordered_set<UserId> seenAffinity;
+                    for (const auto &value: affinity) {
+                        const auto userId = UserId::parse(getStr(value, "user_id"));
+                        const auto &delta = atOrNull(value, "delta");
+                        if (!value.is_object() || !userId || !participants.contains(*userId) ||
+                            !delta.is_number_integer() || !seenAffinity.insert(*userId).second) {
+                            return std::string("记忆提取: 好感度格式或用户 ID 归属无效，或存在重复项");
+                        }
+                        if (const auto bounded = static_cast<i32>(std::clamp(jsonToDouble(delta), -5.0, 5.0));
+                          bounded != 0) {
+                            candidateResult.affinity.emplace_back(*userId, bounded);
+                        }
+                    }
                 }
-                if (const auto bounded = static_cast<i32>(std::clamp(jsonToDouble(delta), -5.0, 5.0)); bounded != 0)
-                    result.affinity.emplace_back(*userId, bounded);
+                parsedResult = std::move(candidateResult);
+                return std::nullopt;
+            };
+
+            const auto response =
+              co_await LlmClient::requestMaintenance(messages, sessionId, "memory", std::nullopt, {}, parseAttempt);
+            if (!response) {
+                co_return std::unexpected(response.error());
             }
-            co_return result;
+            co_return std::move(*parsedResult);
         }
 
         auto recallForMerge(const std::vector<std::string> &memories, const SessionId sessionId)
@@ -297,47 +317,63 @@ aliases 和 longTerm 必须都是数组。longTerm 的每一项是非空字符�
   "longTerm": ["用户 123456 喜欢 Python"]
 }
 ```)";
-            if (!longTermEnabled)
+            if (!longTermEnabled) {
                 prompt +=
                   "\n\n## 本批次限制\n\n向量服务未配置：只更新外号，longTerm 必须为空数组，历史内容由程序保留。";
+            }
             std::vector<std::string> recalledContents;
             recalledContents.reserve(recalled.size());
             for (const auto &memory: recalled) {
                 recalledContents.push_back(memory.content);
             }
             auto entries = newMemories;
-            if (longTermEnabled)
+            if (longTermEnabled) {
                 entries.insert(entries.end(), pending.begin(), pending.end());
-            const json input = {{"aliases", currentAliases}, {"pending_entries", entries},
-              {"recalled_memories", recalledContents}};
+            }
+            const json input = {
+              {"aliases", currentAliases}, {"pending_entries", entries}, {"recalled_memories", recalledContents}};
             prompt += std::format("\n\n## 目标篇幅\n\nlongTerm 每条最多 {} 字，尽量简短且语义完整，不凑字数。",
               Config::instance().longTermMemoryEntryMaxChars.load(std::memory_order_relaxed));
             const json messages = json::array({
               {{"role", "system"}, {"content", std::move(prompt)}},
               {{"role", "user"}, {"content", dumpJson(input)}},
             });
-            const auto parsed = parseLlmJson(co_await LlmClient::requestMaintenance(messages, sessionId), "记忆整理");
-            if (!parsed) {
-                co_return std::unexpected(parsed.error());
+            std::optional<ReconcileResult> parsedResult;
+            const auto parseAttempt = [&](const std::string &rawText) -> std::optional<std::string> {
+                const auto parsed = parseLlmJson(std::expected<std::string, std::string>{rawText}, "记忆整理");
+                if (!parsed) {
+                    return parsed.error();
+                }
+                if (!atOrNull(*parsed, "longTerm").is_array()) {
+                    return std::string("记忆整理: 缺少 longTerm 数组");
+                }
+                const auto aliases = MemoryStore::normalizeSessionMemory({{"aliases", atOrNull(*parsed, "aliases")}});
+                if (!aliases) {
+                    return std::string("记忆整理: aliases 格式无效");
+                }
+                ReconcileResult candidateResult{.aliases = (*aliases)["aliases"]};
+                std::unordered_set<std::string> seen;
+                for (const auto &entry: (*parsed)["longTerm"]) {
+                    if (!entry.is_string()) {
+                        return std::string("记忆整理: 长期记忆条目必须为字符串");
+                    }
+                    auto content = trim(entry.get<std::string>());
+                    if (content.empty() || !longTermEnabled) {
+                        return std::string("记忆整理: 长期记忆条目为空或长期记忆未启用");
+                    }
+                    if (seen.insert(content).second) {
+                        candidateResult.longTerm.push_back(std::move(content));
+                    }
+                }
+                parsedResult = std::move(candidateResult);
+                return std::nullopt;
+            };
+            const auto response =
+              co_await LlmClient::requestMaintenance(messages, sessionId, "memory", std::nullopt, {}, parseAttempt);
+            if (!response) {
+                co_return std::unexpected(response.error());
             }
-            if (!atOrNull(*parsed, "longTerm").is_array()) {
-                co_return std::unexpected("记忆整理: 缺少 longTerm 数组");
-            }
-            const auto aliases = MemoryStore::normalizeSessionMemory({{"aliases", atOrNull(*parsed, "aliases")}});
-            if (!aliases)
-                co_return std::unexpected("记忆整理: aliases 格式无效");
-            ReconcileResult result{.aliases = (*aliases)["aliases"]};
-            std::unordered_set<std::string> seen;
-            for (const auto &entry: (*parsed)["longTerm"]) {
-                if (!entry.is_string())
-                    co_return std::unexpected("记忆整理: 长期记忆条目必须为字符串");
-                auto content = trim(entry.get<std::string>());
-                if (content.empty() || !longTermEnabled)
-                    co_return std::unexpected("记忆整理: 长期记忆条目为空或长期记忆未启用");
-                if (seen.insert(content).second)
-                    result.longTerm.push_back(std::move(content));
-            }
-            co_return result;
+            co_return std::move(*parsedResult);
         }
 
         [[nodiscard]] auto projectMessages(const json &messages) -> json {
@@ -362,7 +398,6 @@ aliases 和 longTerm 必须都是数组。longTerm 的每一项是非空字符�
             co_return MemoryMaintenanceResult{};
         }
 
-        const auto &config = Config::instance();
         const auto contextRecords = projectMessages(contextMessages);
         auto extracted = co_await extractMemories(records, contextRecords, sessionId);
         if (!extracted) {
@@ -382,12 +417,14 @@ aliases 和 longTerm 必须都是数组。longTerm 的每一项是非空字符�
           {"end_time", getStr(records.back(), "time")}, {"summary", *extracted->conversationSummary}});
         sessionMemory["conversation_summaries"] = std::move(summaries);
         sessionMemory["conversation_summaries"] = MemoryStore::conversationSummaries(dumpJson(sessionMemory));
-        if (!pending.empty())
+        if (!pending.empty()) {
             sessionMemory["pending_entries"] = pending;
+        }
         extracted->shortTerm = dumpJson(sessionMemory);
-        const bool longTermEnabled = !config.embedding.baseUrl.empty() && !config.embedding.model.empty();
-        if (newMemories.empty() && (pending.empty() || !longTermEnabled))
+        const bool longTermEnabled = LlmClient::hasConfiguredEmbedding();
+        if (newMemories.empty() && (pending.empty() || !longTermEnabled)) {
             co_return std::move(*extracted);
+        }
         auto candidates = newMemories;
         candidates.insert(candidates.end(), pending.begin(), pending.end());
         std::vector<SimilarMemory> recalled;
@@ -419,11 +456,13 @@ aliases 和 longTerm 必须都是数组。longTerm 的每一项是非空字符�
         sessionMemory["aliases"] = reconciled->aliases;
         sessionMemory.erase("pending_entries");
         // 未配置向量服务时，只更新外号，历史内容留待后续成功整理。
-        if (!longTermEnabled && !pending.empty())
+        if (!longTermEnabled && !pending.empty()) {
             sessionMemory["pending_entries"] = pending;
+        }
         extracted->shortTerm = dumpJson(sessionMemory);
-        for (const auto &memory: recalled)
+        for (const auto &memory: recalled) {
             extracted->replacedLongTermIds.push_back(memory.id);
+        }
         extracted->longTerm = std::move(prepared);
         co_return std::move(*extracted);
     }
