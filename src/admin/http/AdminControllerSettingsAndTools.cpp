@@ -2,15 +2,20 @@
 /// @brief 管理后台 REST API 控制器 - 模型、执行流程、提示词和自定义工具设置
 
 #include <format>
+#include <limits>
+#include <optional>
+#include <string_view>
 
 #include <admin/http/AdminController.hpp>
 #include <admin/http/AdminResponse.hpp>
+#include <infrastructure/CommonUtil.hpp>
 #include <infrastructure/NumericTypes.hpp>
 #include <infrastructure/config/Config.hpp>
 #include <infrastructure/logging/Logger.hpp>
 #include <infrastructure/storage/Database.hpp>
 #include <workflow/agent/llm/prompts/PromptService.hpp>
 #include <workflow/agent/llm/prompts/PromptStore.hpp>
+#include <workflow/agent/llm/usage/ModelStatsStore.hpp>
 #include <workflow/agent/tools/ToolRegistry.hpp>
 #include <workflow/agent/tools/ToolRuntime.hpp>
 #include <workflow/agent/tools/custom/LuaToolExecutor.hpp>
@@ -46,6 +51,44 @@ auto AdminController::saveLLMConfig(
     }
 
     callback(jsonResponse(AdminResponse::okJson("LLM配置已保存")));
+    co_return;
+}
+
+auto AdminController::getLLMRequestStats(
+  HttpRequestPtr req, std::function<void(const HttpResponsePtr &)> callback) const -> Task<> {
+    (void) req;
+    callback(jsonResponse({{"stats", ModelStatsStore::getAllStats()}}));
+    co_return;
+}
+
+auto AdminController::clearLLMRequestStats(
+  const HttpRequestPtr req, std::function<void(const HttpResponsePtr &)> callback) const -> Task<> {
+    const auto roleParam = req->getOptionalParameter<std::string>("role");
+    const auto slotParam = req->getOptionalParameter<std::string>("slot");
+
+    std::optional<std::string> role;
+    if (roleParam && !trim(*roleParam).empty()) {
+        role = trim(*roleParam);
+    }
+
+    std::optional<i32> slot;
+    if (slotParam && !trim(*slotParam).empty()) {
+        if (!role) {
+            callback(AdminResponse::configErrorResponse(
+              {.type = ConfigErrorType::InvalidArgument, .message = "指定槽位清空时必须同时提供 role"}));
+            co_return;
+        }
+        const auto parsedSlot = tryParseUInt64(trim(*slotParam));
+        if (!parsedSlot || *parsedSlot > static_cast<u64>(std::numeric_limits<i32>::max())) {
+            callback(AdminResponse::configErrorResponse(
+              {.type = ConfigErrorType::InvalidArgument, .message = "slot 必须是非负整数"}));
+            co_return;
+        }
+        slot = static_cast<i32>(*parsedSlot);
+    }
+
+    ModelStatsStore::clearStats(role ? std::optional<std::string_view>{*role} : std::nullopt, slot);
+    callback(jsonResponse(AdminResponse::okJson("模型请求统计已清空")));
     co_return;
 }
 

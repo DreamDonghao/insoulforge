@@ -106,16 +106,16 @@ const toggleBotStatus = async (): Promise<void> => {
 }
 
 
-// ---- LLM 模型（与运行时配置一一对应）----
-const llmOrder = ['router', 'jev', 'executor', 'executorFallback', 'executorThinking', 'image', 'imageGeneration', 'memory', 'embedding'] as const
+// ---- LLM 模型（与运行时角色配置一一对应）----
+const llmOrder = ['routerLlm', 'routerJev', 'executor', 'executorThinking', 'image', 'asr', 'imageGeneration', 'memory', 'embedding'] as const
 
 const llmLabels: Record<string, string> = {
-  router: 'Router',
-  jev: 'Jev',
+  routerLlm: 'Router LLM',
+  routerJev: 'Router Jev',
   executor: '回复生成',
-  executorFallback: '备用模型',
   executorThinking: '深度思考',
   image: '图片识别',
+  asr: '语音识别',
   imageGeneration: '图片生成',
   memory: '记忆维护',
   embedding: '向量化'
@@ -233,11 +233,11 @@ const uptimeText = computed(() => {
 })
 
 
-// 今日缓存命中率（仅统计 router + executor）
+// 今日缓存命中率（仅统计 Router LLM + Executor）
 const todayHitRate = computed(() => {
   let prompt = 0, cached = 0
   for (const r of todayByRole.value) {
-    if (r.role === 'router' || r.role === 'executor') {
+    if (r.role === 'routerLlm' || r.role === 'router' || r.role === 'executor') {
       prompt += r.prompt
       cached += r.cached
     }
@@ -254,11 +254,41 @@ const maxDayTotal = computed(() => {
 
 // ---- 数据加载 ----
 
+const summarizeRoleModels = (role: string, items: unknown, routerJevEnabled: boolean): string => {
+  if (role === 'routerJev' && !routerJevEnabled) return '未启用'
+  if (!Array.isArray(items)) return ''
+  const labels: string[] = []
+  for (const raw of items) {
+    if (!raw || typeof raw !== 'object') continue
+    const cfg = raw as Partial<LLMConfig>
+    const hasUrlAndPath = Boolean(cfg.baseUrl?.trim() && cfg.path?.trim())
+    if (role === 'asr') {
+      if (cfg.apiKey?.trim() && hasUrlAndPath) {
+        try {
+          labels.push(new URL(cfg.baseUrl!.trim()).host)
+        } catch {
+          labels.push('已配置')
+        }
+      }
+      continue
+    }
+    const requiresKey = role === 'routerJev' || role === 'imageGeneration'
+    if (hasUrlAndPath && cfg.model?.trim() && (!requiresKey || cfg.apiKey?.trim())) {
+      labels.push(cfg.model.trim())
+    }
+  }
+  if (labels.length === 0) return ''
+  return labels.length === 1 ? labels[0] : `${labels[0]} (+${labels.length - 1})`
+}
+
 const loadLLMModels = async (): Promise<void> => {
   await loadData('models', async signal => {
-    const data = await readData<Record<string, LLMConfig>>('/admin/api/llm-configs', signal)
+    const data = await readData<Record<string, unknown>>('/admin/api/llm-configs', signal)
     if (!data || Array.isArray(data) || typeof data !== 'object') throw new Error('模型配置数据无效')
-    llmModels.value = Object.fromEntries(Object.entries(data).filter(([, cfg]) => typeof cfg?.model === 'string').map(([name, cfg]) => [name, cfg.model]))
+    const jevEnabled = Boolean(data.routerJevEnabled)
+    llmModels.value = Object.fromEntries(
+      llmOrder.map(role => [role, summarizeRoleModels(role, data[role], jevEnabled)])
+    )
   })
   llmLoading.value = false
 }

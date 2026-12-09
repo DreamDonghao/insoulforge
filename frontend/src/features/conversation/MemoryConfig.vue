@@ -34,7 +34,7 @@ const memoryConfig = reactive<MemoryConfig>({
   personRelationshipMaxChars: 150,
   personInteractionEntryMaxChars: 60,
   personInteractionMaxChars: 250,
-  jevWindowSize: 10,
+  routerWindowSize: 10,
   longTermRecallThreshold: 0.65,
   longTermInjectThreshold: 0.45
 })
@@ -45,8 +45,8 @@ const settingSections: {title: string, summary: string, fields: MemoryField[]}[]
     title: '上下文窗口',
     summary: '',
     fields: [
-      {key: 'contextWindowLimit', label: '近期上下文上限', minimum: 1, help: 'Jev、Router 与 Agent 实际可见的最近消息数上限'},
-      {key: 'jevWindowSize', label: '路由窗口条数', minimum: 1, help: 'Jev 和 Router LLM 共用最近 N 条消息判断是否回复，默认 10 条；受近期上下文上限限制'},
+      {key: 'contextWindowLimit', label: '近期上下文上限', minimum: 1, help: 'Router（含 Router Jev 与 Router LLM）和 Executor 实际可见的最近消息数上限'},
+      {key: 'routerWindowSize', label: 'Router 窗口条数', minimum: 1, help: 'Router Jev 与 Router LLM 共用最近 N 条消息判断是否回复，默认 10 条；受近期上下文上限限制'},
       {key: 'sharedConversationMessageCount', label: '每会话共享消息数', minimum: 1, help: ''},
     ]
   },

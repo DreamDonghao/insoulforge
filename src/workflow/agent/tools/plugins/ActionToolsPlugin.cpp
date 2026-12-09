@@ -40,34 +40,42 @@ namespace insoulforge {
     namespace {
         auto messageTarget(const json &args, const SessionId &currentSession) -> std::expected<SessionId, std::string> {
             const bool privateTarget = args.contains("user_id");
-            if (privateTarget && args.contains("group_id"))
+            if (privateTarget && args.contains("group_id")) {
                 return std::unexpected("group_id 和 user_id 不能同时指定，请只选择一个发送目标");
-            if (!privateTarget && !args.contains("group_id"))
+            }
+            if (!privateTarget && !args.contains("group_id")) {
                 return currentSession;
+            }
             std::optional<SessionId> target;
             if (privateTarget) {
                 const auto id = userIdArgument(args);
-                if (!id)
+                if (!id) {
                     return std::unexpected(id.error());
-                if (BlacklistStore::contains(*id))
+                }
+                if (BlacklistStore::contains(*id)) {
                     return std::unexpected(std::format("目标私聊 {} 在全局黑名单中，未发送消息", *id));
+                }
                 target = SessionId::privateChat(*id);
             } else {
                 const auto id = groupIdArgument(args);
-                if (!id)
+                if (!id) {
                     return std::unexpected(id.error());
+                }
                 target = *id;
             }
-            if (!SessionStore::isSessionEnabled(*target))
+            if (!SessionStore::isSessionEnabled(*target)) {
                 return std::unexpected(std::format("目标会话 {} 未在后台启用，未发送消息", *target));
+            }
             return *target;
         }
 
         auto messageDestination(const json &args, const SessionId &target) -> std::string {
-            if (args.contains("user_id"))
+            if (args.contains("user_id")) {
                 return std::format("目标私聊 {}：", target.targetId());
-            if (args.contains("group_id"))
+            }
+            if (args.contains("group_id")) {
                 return std::format("目标群 {}：", target.targetId());
+            }
             return {};
         }
 
@@ -84,8 +92,9 @@ namespace insoulforge {
           std::vector<std::string> referenceUrls, std::optional<std::string> characterDataUrl) -> std::string {
             std::vector<Image> referenceHandles;
             for (const auto &source: referenceUrls) {
-                if (auto image = Image::find(source); image)
+                if (auto image = Image::find(source); image) {
                     referenceHandles.push_back(std::move(*image));
+                }
             }
             const auto [status, taskId] = AsyncTaskManager::instance().start(sessionId, "生成图片",
               [sessionId, prompt = std::move(prompt), size = std::move(size), referenceUrls = std::move(referenceUrls),
@@ -93,8 +102,9 @@ namespace insoulforge {
                 referenceHandles = std::move(referenceHandles)]() mutable -> drogon::Task<AsyncTaskManager::Result> {
                   const bool useSelfReference = characterDataUrl.has_value();
                   std::vector<std::string> references;
-                  if (characterDataUrl)
+                  if (characterDataUrl) {
                       references.push_back(std::move(*characterDataUrl));
+                  }
                   for (const auto &url: referenceUrls) {
                       auto dataUrl = co_await ImageDescriptionService::referenceDataUrl(url);
                       if (!dataUrl) {
@@ -227,8 +237,7 @@ namespace insoulforge {
                 if (!size) {
                     co_return std::string("图片尺寸格式应为宽x高，例如 1024x1024。");
                 }
-                if (const auto &api = Config::instance().imageGeneration;
-                  api.apiKey.empty() || api.baseUrl.empty() || api.path.empty() || api.model.empty()) {
+                if (!ImageGenerationService::hasConfiguredModel()) {
                     co_return std::string("图片生成接口尚未配置完整。");
                 }
                 std::optional<std::string> referenceDataUrl;
@@ -248,8 +257,9 @@ namespace insoulforge {
                 std::vector<std::string> referenceUrls;
                 if (const auto &images = atOrNull(args, "reference_images"); args.contains("reference_images")) {
                     auto resolved = ImageReferences::resolve(images, ctx);
-                    if (!resolved)
+                    if (!resolved) {
                         co_return resolved.error();
+                    }
                     referenceUrls = std::move(*resolved);
                 }
                 co_return startImageTask(
@@ -317,36 +327,47 @@ namespace insoulforge {
             .parameters = imageParams,
             .handler = [](json args, const ToolCallContext ctx) -> drogon::Task<std::string> {
                 const auto id = argString(args, "image_id");
-                if (id.empty() || args.contains("url"))
+                if (id.empty() || args.contains("url")) {
                     co_return "请仅提供当前可见会话中的 image_id。";
+                }
                 const auto resolved = ImageReferences::resolve(json::array({json{{"image_id", id}}}), ctx);
-                if (!resolved)
+                if (!resolved) {
                     co_return resolved.error();
+                }
                 const auto image = co_await Image::load(resolved->front());
-                if (!image)
+                if (!image) {
                     co_return image.error();
+                }
                 const auto encoded = image->base64();
-                if (!encoded)
+                if (!encoded) {
                     co_return encoded.error();
+                }
                 std::string description;
                 const auto reuseDescription = [&](const json &entry) {
                     if (const auto status = getStr(entry, "recognition_status");
                       description.empty() && getStr(entry, "image_id") == id &&
-                      (status == "succeeded" || status == "generated"))
+                      (status == "succeeded" || status == "generated")) {
                         description = trim(getStr(entry, "description"));
+                    }
                 };
                 for (const auto &record: ctx.messageSnapshot) {
                     if (const auto session = getStr(record, "session_id");
-                      !session.empty() && SessionId::parse(session) != ctx.sessionId)
+                      !session.empty() && SessionId::parse(session) != ctx.sessionId) {
                         continue;
+                    }
                     const auto &assets = atOrNull(atOrNull(record, "assets"), "images");
-                    if (assets.is_array())
-                        for (const auto &asset: assets)
+                    if (assets.is_array()) {
+                        for (const auto &asset: assets) {
                             reuseDescription(asset);
-                    if (const auto &segments = atOrNull(record, "segments"); segments.is_array())
-                        for (const auto &segment: segments)
-                            if (getStr(segment, "type") == "image")
+                        }
+                    }
+                    if (const auto &segments = atOrNull(record, "segments"); segments.is_array()) {
+                        for (const auto &segment: segments) {
+                            if (getStr(segment, "type") == "image") {
                                 reuseDescription(segment);
+                            }
+                        }
+                    }
                 }
                 if (description.empty()) {
                     try {
@@ -362,8 +383,9 @@ namespace insoulforge {
                         Logger::warn(ctx.requireSession(), "Media", "发送图片识别失败：未知异常");
                     }
                 }
-                if (description.empty())
+                if (description.empty()) {
                     description = "图片描述不可用";
+                }
                 const auto sent = co_await MessageService::sendToSession(
                   ctx.requireSession(), "[CQ:image,file=base64://" + *encoded + "]", description, {}, image->id());
                 co_return sent ? "图片已发送。" : "图片发送失败：" + sent.error();
@@ -406,8 +428,9 @@ namespace insoulforge {
                     co_return std::string("请提供表情名称");
                 }
                 const auto target = messageTarget(args, ctx.requireSession());
-                if (!target)
+                if (!target) {
                     co_return target.error();
+                }
                 const auto destination = messageDestination(args, *target);
                 const json emoji = co_await ToolRuntime::findFavoriteEmoji(name, ctx.requireSession(), connection);
                 if (emoji.is_null()) {
@@ -417,11 +440,13 @@ namespace insoulforge {
                 }
 
                 const auto cqCode = MessageFormatter::favoriteEmojiToCQCode(emoji);
-                if (!cqCode)
+                if (!cqCode) {
                     co_return std::format("{}表情'{}'{}", destination, name, cqCode.error());
+                }
 
-                if (connection != Config::instance().oneBotSnapshot())
+                if (connection != Config::instance().oneBotSnapshot()) {
                     co_return std::string("OneBot 配置已切换，请刷新收藏列表后重试");
+                }
                 // 消息由 MessageService 记入目标会话，当前调用方通过工具结果获知发送状态。
                 if (const auto messageId =
                       co_await MessageService::sendToSession(*target, *cqCode, std::nullopt, {}, {}, connection);
@@ -477,17 +502,22 @@ namespace insoulforge {
 
                 // 与 send_sticker 相同：经 MessageService 发送，成功后记入会话列表并推送 WebSocket
                 const auto target = messageTarget(args, ctx.requireSession());
-                if (!target)
+                if (!target) {
                     co_return target.error();
+                }
                 const auto quote = argString(args, "quote_message_id");
                 if (!quote.empty()) {
                     bool found = false;
-                    if (*target == ctx.requireSession())
-                        for (const auto &record: ctx.messageSnapshot)
-                            if (getStr(record, "message_id") == quote)
+                    if (*target == ctx.requireSession()) {
+                        for (const auto &record: ctx.messageSnapshot) {
+                            if (getStr(record, "message_id") == quote) {
                                 found = true;
-                    if (!found)
+                            }
+                        }
+                    }
+                    if (!found) {
                         co_return std::string("引用目标必须来自当前会话可见消息");
+                    }
                     content = "[CQ:reply,id=" + quote + "]" + content;
                 }
                 const auto destination = messageDestination(args, *target);
@@ -535,12 +565,15 @@ namespace insoulforge {
                 const u64 messageId = parseUInt64(argString(args, "message_id"));
                 const i32 imageIndex = getInt(args, "image_index", -1);
                 const std::string name = argString(args, "name");
-                if (messageId == 0)
+                if (messageId == 0) {
                     co_return std::string("请提供有效的图片消息ID(message_id)");
-                if (imageIndex < 0)
+                }
+                if (imageIndex < 0) {
                     co_return std::string("请提供从0开始的图片索引(image_index)");
-                if (name.empty())
+                }
+                if (name.empty()) {
                     co_return std::string("请提供表情名称(name)");
+                }
 
                 json record;
                 for (const json &message: ctx.messageSnapshot) {
@@ -605,8 +638,9 @@ namespace insoulforge {
                 // 将图片保存为 QQ 收藏表情。
                 const bool added = co_await OneBotClient::addCustomFace(containerPath, sessionId, connection);
                 ToolRuntime::invalidateFavoriteEmojiCache();
-                if (!added)
+                if (!added) {
                     co_return std::string("收藏请求失败或结果未确认，请刷新收藏列表核对");
+                }
 
                 // 找到新增的表情并设置描述；查询失败也不能抹掉已经收藏的事实。
                 json afterEmojis;
@@ -639,8 +673,9 @@ namespace insoulforge {
                 }
 
                 ToolRuntime::invalidateFavoriteEmojiCache();
-                if (!named)
+                if (!named) {
                     co_return std::string("已保存为收藏表情，但未确认名称设置成功，请刷新收藏列表后修改名称");
+                }
                 Logger::info(sessionId, "Sticker", std::format("已保存收藏表情: {} ({})", containerPath, name));
                 co_return std::format("已保存为收藏表情，名称: {}", name);
             },
@@ -673,10 +708,12 @@ namespace insoulforge {
                 const auto connection = Config::instance().oneBotSnapshot();
                 const std::string name = argString(args, "name");
                 const std::string newName = argString(args, "new_name");
-                if (name.empty())
+                if (name.empty()) {
                     co_return std::string("请提供表情当前名称(name)");
-                if (newName.empty())
+                }
+                if (newName.empty()) {
                     co_return std::string("请提供新名称(new_name)");
+                }
 
                 const auto &sessionId = ctx.requireSession();
                 const json emoji = co_await ToolRuntime::findFavoriteEmoji(name, sessionId, connection);
@@ -719,8 +756,9 @@ namespace insoulforge {
             .handler = [](const json args, const ToolCallContext ctx) -> drogon::Task<std::string> {
                 const auto connection = Config::instance().oneBotSnapshot();
                 std::string name = argString(args, "name");
-                if (name.empty())
+                if (name.empty()) {
                     co_return std::string("请提供表情名称(name)");
+                }
 
                 const auto &sessionId = ctx.requireSession();
                 const json emoji = co_await ToolRuntime::findFavoriteEmoji(name, sessionId, connection);
@@ -763,19 +801,23 @@ namespace insoulforge {
                     co_return std::string("私聊中无法@成员，直接回复即可");
                 }
                 std::string userId = argString(args, "user_id");
-                if (userId.empty())
+                if (userId.empty()) {
                     co_return std::string("请提供用户 ID");
+                }
                 if (userId == "all") {
                     co_return std::string("[CQ:at,qq=all]");
                 }
-                if (userId == "self")
+                if (userId == "self") {
                     co_return std::string("[CQ:at,qq=self]");
+                }
                 const auto id = UserId::parse(userId);
-                if (!id)
+                if (!id) {
                     co_return id.error();
+                }
                 const auto number = id->toU64();
-                if (!number || *number == 0)
+                if (!number || *number == 0) {
                     co_return "OneBot 11 要求非零数字用户 ID";
+                }
                 co_return std::format("[CQ:at,qq={}]", *number);
             },
             .scope = ToolScope::GROUP_ONLY,
@@ -805,17 +847,21 @@ namespace insoulforge {
             .parameters = banParams,
             .handler = [](const json args, const ToolCallContext ctx) -> drogon::Task<std::string> {
                 const SessionId &sessionId = ctx.requireSession();
-                if (sessionId.isPrivate())
+                if (sessionId.isPrivate()) {
                     co_return std::string("私聊中无法禁言");
+                }
 
                 const auto userId = userIdArgument(args);
                 const u64 duration = getUInt(args, "duration", 600);
-                if (!userId)
+                if (!userId) {
                     co_return std::string("禁言失败: 请提供有效的用户 ID");
-                if (duration > 2592000)
+                }
+                if (duration > 2592000) {
                     co_return std::string("禁言时长必须在0到2592000秒之间");
-                if (*userId == UserId{Config::instance().selfQQNumber})
+                }
+                if (*userId == UserId{Config::instance().selfQQNumber}) {
                     co_return std::string("禁言失败: 不能禁言机器人自身");
+                }
 
                 const bool success = co_await OneBotClient::setGroupBan(sessionId, *userId, duration);
                 co_return success ? std::format("已禁言用户 {} {}秒", *userId, duration)
@@ -903,8 +949,9 @@ namespace insoulforge {
                 }
 
                 const auto userId = userIdArgument(args);
-                if (!userId)
+                if (!userId) {
                     co_return std::string("拍一拍失败: 请提供有效的用户 ID");
+                }
 
                 if (const bool success = co_await OneBotClient::sendPoke(sessionId, *userId); !success) {
                     co_return std::string("拍一拍失败: 权限不足或用户不存在");
@@ -949,8 +996,9 @@ namespace insoulforge {
             .parameters = recallParams,
             .handler = [](const json args, const ToolCallContext ctx) -> drogon::Task<std::string> {
                 const u64 messageId = parseUInt64(argString(args, "message_id"));
-                if (messageId == 0)
+                if (messageId == 0) {
                     co_return std::string("撤回失败: 请提供有效的消息ID");
+                }
 
                 const auto &sessionId = ctx.requireSession();
                 const bool success = co_await OneBotClient::deleteMsg(messageId, sessionId);
@@ -994,10 +1042,12 @@ namespace insoulforge {
             .parameters = scheduleParams,
             .handler = [](const json args, ToolCallContext ctx) -> drogon::Task<std::string> {
                 const std::string content = argString(args, "content");
-                if (content.empty())
+                if (content.empty()) {
                     co_return std::string("请提供提醒内容(content)");
-                if (content.size() > 500)
+                }
+                if (content.size() > 500) {
                     co_return std::string("提醒内容过长（最多500 UTF-8字节），请精简");
+                }
 
                 const auto remindTime = TaskScheduler::parseTimeString(argString(args, "time"));
                 if (!remindTime) {
@@ -1056,8 +1106,9 @@ namespace insoulforge {
             .parameters = cancelTaskParams,
             .handler = [](const json args, ToolCallContext) -> drogon::Task<std::string> {
                 const i64 taskId = static_cast<i64>(parseUInt64(argString(args, "task_id")));
-                if (taskId == 0)
+                if (taskId == 0) {
                     co_return std::string("请提供有效的任务编号（可先用 list_scheduled_tasks 查询）");
+                }
 
                 co_return TaskScheduler::instance().cancel(taskId)
                   ? std::format("已取消定时任务 #{}", taskId)

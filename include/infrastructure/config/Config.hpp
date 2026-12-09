@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <expected>
 
@@ -28,10 +29,26 @@ namespace insoulforge {
         std::string proxyUrl;
     };
 
-    /// @brief 单次 Jev 路由使用的请求配置与决策阈值。
-    struct JevRoutingConfig {
+    /// @brief Chat 模型的生成参数；向量模型、Router Jev、图片生成与语音识别不使用这些字段
+    struct LLMModelParams {
+        i32 maxTokens = 1024;
+        // 用 f64 保证 JSON 序列化输出 0.7 而非 0.699999988079071
+        f64 temperature = 0.7;
+        f64 topP = 0.9;
+        bool promptCacheKeyEnabled = false; ///< 仅回复生成模型使用；按会话发送 prompt_cache_key。
+        bool sessionMarkerEnabled = false; ///< 仅回复生成模型使用；将会话标识作为独立的首条 user 消息发送。
+    };
+
+    /// @brief 单个 Chat 角色候选节点的连接与采样配置
+    struct ChatModelConfig {
         LLMApiConfig api;
-        f64 minConfidence;
+        LLMModelParams params;
+    };
+
+    /// @brief 单个 Router Jev 候选节点的请求配置与采纳置信度阈值
+    struct JevModelConfig {
+        LLMApiConfig api;
+        f64 minConfidence = 0.6;
     };
 
     /// @brief 生图协议及独立编辑路径；旧配置保留 OpenRouter 协议。
@@ -40,14 +57,14 @@ namespace insoulforge {
         std::string editPath = "/images/edits";
     };
 
-    /// @brief Chat 模型的生成参数；向量模型不使用这些字段
-    struct LLMModelParams {
-        i32 maxTokens = 1024;
-        // 用 f64 保证 JSON 序列化输出 0.7 而非 0.699999988079071
-        f64 temperature = 0.7;
-        f64 topP = 0.9;
-        bool promptCacheKeyEnabled = false; ///< 仅回复生成模型使用；按会话发送 prompt_cache_key。
-        bool sessionMarkerEnabled = false; ///< 仅回复生成模型使用；将会话标识作为独立的首条 user 消息发送。
+    /// @brief 单个语音识别（ASR）候选节点的连接与代理配置
+    struct AsrModelConfig {
+        std::string apiKey;
+        std::string baseUrl;
+        std::string path;
+        i32 timeoutSeconds = 90;
+        bool proxyEnabled = false;
+        std::string proxyUrl;
     };
 
     /// @brief 回复执行流程的参数；后台保存与工作流读取可并发进行。
@@ -65,30 +82,25 @@ namespace insoulforge {
     /// @details 启动时从 config.json 加载。管理后台保存配置时会更新对应字段。
     class Config {
     public:
+        static constexpr size_t kMaxModelsPerRole = 10;
+
         ExecutionSettings execution;
 
-        // Agent 配置
-        LLMApiConfig router;
-        LLMModelParams routerParams;
-        LLMApiConfig executor;
-        LLMModelParams executorParams;
-        LLMApiConfig executorFallback; // 默认 Executor 请求失败时使用；留空则不启用
-        LLMModelParams executorFallbackParams;
-        LLMApiConfig executorThinking; // Executor 思考模型配置
-        LLMModelParams executorThinkingParams;
-        LLMApiConfig image;
-        LLMModelParams imageParams;
-        ImageGenerationConfig imageGeneration; // 不使用 Chat 采样参数
-        LLMApiConfig memory; // 记忆提取与整理模型配置
-        LLMModelParams memoryParams;
-        LLMApiConfig embedding; // Embedding 模型配置（长期记忆向量化）
-        LLMApiConfig jev; // Jev（System One）路由优先判断模型配置；无对应 LLMModelParams，Jev 不接受采样参数
-        bool jevEnabled = false;
-        f64 jevMinConfidence = 0.6; // 低于此置信度时交由 Router LLM 判断
+        // 模型优先级数组配置（按索引顺序依次尝试：首项失败后尝试下一项）
+        std::vector<ChatModelConfig> routerLlm; // Router 的通用 LLM 决策通道
+        std::vector<JevModelConfig> routerJev; // Router 的群聊快速决策通道（Jev），不接受采样参数
+        bool routerJevEnabled = false;
+        std::vector<ChatModelConfig> executor;
+        std::vector<ChatModelConfig> executorThinking;
+        std::vector<ChatModelConfig> image;
+        std::vector<AsrModelConfig> asr;
+        std::vector<ImageGenerationConfig> imageGeneration;
+        std::vector<ChatModelConfig> memory;
+        std::vector<LLMApiConfig> embedding;
 
-        // 记忆配置
+        // 记忆与路由上下文配置
         std::atomic<bool> affinityEnabled{true}; // 关闭时保留历史分数，停止评分和使用好感度
-        i32 contextWindowLimit = 100; // Jev、Router、Executor 实际可见的最近消息上限
+        i32 contextWindowLimit = 100; // Router（含 Router Jev 与 Router LLM）和 Executor 实际可见的最近消息上限
         std::atomic<i32> sharedConversationMessageCount{10}; // 每个其他共享会话提供的最近消息数
         i32 memorySummaryTriggerCount = 100; // 达到该条数时创建一批记忆总结任务
         i32 memorySummaryBatchSize = 50; // 每批实际总结并在成功后删除的最旧消息数
@@ -105,7 +117,7 @@ namespace insoulforge {
         std::atomic<i32> personRelationshipMaxChars{150}; // 机器人关系合计目标字数
         std::atomic<i32> personInteractionEntryMaxChars{60}; // 近期互动单条目标字数
         std::atomic<i32> personInteractionMaxChars{250}; // 近期互动合计目标字数
-        std::atomic<i32> jevWindowSize{10}; // Jev 与 Router LLM 共用的最近消息数（逐条滑动）
+        std::atomic<i32> routerWindowSize{10}; // Router（Router Jev 与 Router LLM 共用）的最近消息窗口条数
         f64 longTermRecallThreshold = 0.65; // 长期记忆召回合并的相似度阈值（独立于 recall_memory 的 0.3）
         f64 longTermInjectThreshold = 0.45; // 长期记忆被动注入提示词的相似度阈值（消息入库时逐条召回）
 
@@ -131,10 +143,10 @@ namespace insoulforge {
         [[nodiscard]] auto getQQConfig() const -> json;
         [[nodiscard]] auto getMemoryConfig() const -> json;
         [[nodiscard]] auto getExecutionConfig() const -> json;
-        /// @brief 获取 MCP 服务配置快照。
-        /// @brief 已配置的全局活动服务；密钥仅供网络边界使用。
+        /// @brief 已配置的全局 Activity 服务；密钥仅供网络边界使用。
         [[nodiscard]] auto getActivitiesConfig() const -> json;
         [[nodiscard]] auto saveActivitiesConfig(const json &value) -> std::expected<void, ConfigError>;
+        /// @brief 获取 MCP 服务配置快照。
         [[nodiscard]] auto getMcpConfig() const -> json;
         [[nodiscard]] auto getBuiltinToolsConfig() const -> json;
         [[nodiscard]] auto saveBuiltinToolsConfig(const json &value) -> std::expected<void, ConfigError>;
@@ -151,8 +163,18 @@ namespace insoulforge {
         /// @brief 原子读取 OneBot 操作所需的连接与实现配置；revision 防止切换后复用旧操作。
         [[nodiscard]] auto oneBotSnapshot() const -> json;
 
-        /// @brief 启用 Jev 时读取同一次保存对应的请求配置和阈值。
-        [[nodiscard]] auto enabledJevRoutingConfig() const -> std::optional<JevRoutingConfig>;
+        /// @brief 线程安全获取各角色当前生效的模型优先级列表快照。
+        [[nodiscard]] auto routerLlmConfigs() const -> std::vector<ChatModelConfig>;
+        [[nodiscard]] auto routerJevConfigs() const -> std::vector<JevModelConfig>;
+        [[nodiscard]] auto enabledRouterJevConfigs() const -> std::vector<JevModelConfig>;
+        [[nodiscard]] auto isRouterJevEnabled() const -> bool;
+        [[nodiscard]] auto executorConfigs() const -> std::vector<ChatModelConfig>;
+        [[nodiscard]] auto executorThinkingConfigs() const -> std::vector<ChatModelConfig>;
+        [[nodiscard]] auto imageConfigs() const -> std::vector<ChatModelConfig>;
+        [[nodiscard]] auto asrConfigs() const -> std::vector<AsrModelConfig>;
+        [[nodiscard]] auto imageGenerationConfigs() const -> std::vector<ImageGenerationConfig>;
+        [[nodiscard]] auto memoryConfigs() const -> std::vector<ChatModelConfig>;
+        [[nodiscard]] auto embeddingConfigs() const -> std::vector<LLMApiConfig>;
 
     private:
         Config() = default;

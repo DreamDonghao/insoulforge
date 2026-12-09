@@ -79,8 +79,12 @@ namespace {
             throw std::runtime_error("person test database initialization failed");
         }
         auto &config = Config::instance();
-        config.memory.baseUrl = endpoint;
-        config.memory.path = "/person-consolidation-fixture";
+        if (config.memory.empty()) {
+            config.memory.emplace_back();
+        }
+        config.memory[0].api.baseUrl = endpoint;
+        config.memory[0].api.path = "/person-consolidation-fixture";
+        config.memory[0].api.model = "fixture";
         MemoryMaintenanceStore::apply(db, insoulforge::SessionId::group("100"),
           {.personEntries = {{insoulforge::UserId{22}, "已有条目"}, {insoulforge::UserId{88001}, "喜欢摄影"},
              {insoulforge::UserId{88002}, "继续保留"}, {insoulforge::UserId{88003}, "请求失败"}},
@@ -491,7 +495,9 @@ namespace {
         auto &config = Config::instance();
         const auto originalQQ = config.getQQConfig();
         const auto originalASR = config.getLLMConfig("asr");
-        require(originalASR["apiKey"] == "" && originalASR["timeoutSeconds"] == 90, "ASR must default to disabled");
+        require(originalASR.is_array() && !originalASR.empty() && originalASR[0]["apiKey"] == "" &&
+                  originalASR[0]["timeoutSeconds"] == 90,
+          "ASR must default to disabled");
         auto qq = originalQQ;
         qq["oneBotTransport"] = "http";
         qq["qqHttpHost"] = endpoint;
@@ -513,9 +519,9 @@ namespace {
           "disabled ASR requested or retained audio");
 
         auto asr = originalASR;
-        asr["apiKey"] = "fixture-asr-key";
-        asr["baseUrl"] = endpoint + "/fixture";
-        asr["path"] = "/asr";
+        asr[0]["apiKey"] = "fixture-asr-key";
+        asr[0]["baseUrl"] = endpoint + "/fixture";
+        asr[0]["path"] = "/asr";
         require(config.saveLLMConfig("asr", asr).has_value(), "could not save ASR fixture endpoint");
         const auto recognized = co_await MessageContentEnricher::transcribeAudio(*message, session);
         const auto &segments = recognized["segments"];
@@ -554,9 +560,7 @@ namespace {
             auto &database = Database::instance();
             auto &config = Config::instance();
             require(database.initialize(":memory:").has_value(), "database initialization failed");
-            config.memory.baseUrl = endpoint;
-            config.memory.path = "/maintenance-fixture";
-            config.memory.model = "fixture";
+            config.memory = {{.api = {.baseUrl = endpoint, .path = "/maintenance-fixture", .model = "fixture"}}};
             config.embedding = {};
             config.memorySummaryTriggerCount = 3;
             config.memorySummaryBatchSize = 2;
@@ -616,9 +620,7 @@ namespace {
                   "failure committed partial memory or affinity");
             }
 
-            config.embedding.baseUrl = endpoint;
-            config.embedding.path = "/embedding-fixture";
-            config.embedding.model = "fixture";
+            config.embedding = {{.baseUrl = endpoint, .path = "/embedding-fixture", .model = "fixture"}};
             mode.store(Mode::Success);
             const auto embeddingBatch = list.createSummaryBatch();
             const bool embeddingCompleted = co_await MemoryMaintenanceCoordinator::process(database,
@@ -764,11 +766,11 @@ namespace {
               "context fixture tool registration failed");
             config.oneBotTransport = "http";
             config.qqHttpHost = endpoint;
-            config.executor.baseUrl = endpoint;
-            config.executor.path = "/executor-fixture";
-            config.executor.model = "fixture";
-            config.executorFallback = config.executor;
-            config.executorFallback.path = "/executor-fallback-fixture";
+            ChatModelConfig primaryExecutor{
+              .api = {.baseUrl = endpoint, .path = "/executor-fixture", .model = "fixture"}};
+            ChatModelConfig fallbackExecutor = primaryExecutor;
+            fallbackExecutor.api.path = "/executor-fallback-fixture";
+            config.executor = {primaryExecutor, fallbackExecutor};
             config.execution.maxToolRounds.store(3);
             MemoryMaintenanceStore::apply(database, insoulforge::SessionId::group("100"),
               {.personEntries = {{insoulforge::UserId{99}, "older sender must not be loaded"}}});
@@ -820,14 +822,14 @@ namespace {
             requireFinished(groupRecords.getSessionId());
             require(favoriteRequests == 4, "failed favorites request does not prevent execution");
             config.affinityEnabled = true;
-            config.executor.path = "/executor-send-fixture";
+            config.executor = {{.api = {.baseUrl = endpoint, .path = "/executor-send-fixture", .model = "fixture"}}};
             co_await ExecutorAgent::execute(records);
             const auto delivered = EventWorkflow::instance().getSessionMessages(privateId);
             require(delivered && !delivered->empty() &&
                       delivered->back()["tool_history"][0]["name"] == "contract_context" &&
                       !delivered->back().contains("execution_status"),
               "sent message must retain tool history without no_reply");
-            config.executor.path = "/executor-finish-fixture";
+            config.executor = {{.api = {.baseUrl = endpoint, .path = "/executor-finish-fixture", .model = "fixture"}}};
             co_await ExecutorAgent::execute(records);
             const auto silent = EventWorkflow::instance().getSessionMessages(privateId);
             require(silent && silent->size() == delivered->size() + 1 &&
@@ -840,9 +842,7 @@ namespace {
                       "contract.thinking", [](ToolRegistry &staged) { InfoToolsPlugin{}.registerTools(staged); }),
               "thinking fixture tool registration failed");
             require(!registry.hasTool("list_stickers"), "removed sticker listing tool is not registered");
-            config.executorThinking.baseUrl = endpoint;
-            config.executorThinking.path = "/thinking-fixture";
-            config.executorThinking.model = "fixture";
+            config.executorThinking = {{.api = {.baseUrl = endpoint, .path = "/thinking-fixture", .model = "fixture"}}};
             for (const auto &args:
               {json::object(), json{{"question", ""}}, json{{"question", " \t\n"}}, json{{"question", 42}}}) {
                 const auto error = co_await registry.executeTool("deep_think", args, {.sessionId = privateId});
@@ -876,9 +876,7 @@ namespace {
                         "600"))) == std::vector<std::string>({"旧事件", "旧偏好一", "旧偏好二"}),
               "unconfigured embedding consumed historical memory");
             const auto beforeMigration = MemoryStore::getShortTermMemory(insoulforge::SessionId::group("600"));
-            config.embedding.baseUrl = endpoint;
-            config.embedding.path = "/embedding-fixture";
-            config.embedding.model = "fixture";
+            config.embedding = {{.baseUrl = endpoint, .path = "/embedding-fixture", .model = "fixture"}};
             mode.store(Mode::OutputEmbeddingFailure);
             require(!(co_await MemoryMaintenanceCoordinator::process(
                       database, insoulforge::SessionId::group("600"), original, json::array())) &&
@@ -1353,13 +1351,13 @@ auto main() -> int {
           if (!isPrivate) {
               expectedSessionMemory["aliases"][0]["names"] = json::array({"摄影佬"});
           }
-          valid =
-            valid && context["session_memory"] == expectedSessionMemory &&
-            (isPrivate ? context["current_session"]["user_id"] == "22" : context["current_session"]["group_id"] == "100") &&
-            context["earlier_messages"].size() == 2 && context["earlier_messages"][0] == "legacy text" &&
-            context["earlier_messages"][1]["segments"][0]["text"] == std::string(500, 'x') + "…" &&
-            context["recent_messages"].size() == 12 &&
-            context["recent_messages"][0]["segments"][0]["text"] == std::string(501, 'x');
+          valid = valid && context["session_memory"] == expectedSessionMemory &&
+                  (isPrivate ? context["current_session"]["user_id"] == "22"
+                             : context["current_session"]["group_id"] == "100") &&
+                  context["earlier_messages"].size() == 2 && context["earlier_messages"][0] == "legacy text" &&
+                  context["earlier_messages"][1]["segments"][0]["text"] == std::string(500, 'x') + "…" &&
+                  context["recent_messages"].size() == 12 &&
+                  context["recent_messages"][0]["segments"][0]["text"] == std::string(501, 'x');
           for (const auto key: {"earlier_messages", "recent_messages"}) {
               for (const auto &record: context[key]) {
                   if (record.is_string()) {

@@ -25,8 +25,9 @@ namespace insoulforge {
 
         template<size_t N>
         void execAll(sqlite3 *db, const std::array<const char *, N> &statements) {
-            for (const auto *sql: statements)
+            for (const auto *sql: statements) {
                 execSQL(db, sql);
+            }
         }
 
         // 新安装直接创建当前结构，不再执行历史版本迁移。
@@ -77,6 +78,13 @@ namespace insoulforge {
         total_tokens INTEGER DEFAULT 0,
         cached_tokens INTEGER DEFAULT 0,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    ))",
+          R"(CREATE TABLE IF NOT EXISTS llm_request_stats (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        role TEXT NOT NULL,
+        slot_index INTEGER NOT NULL,
+        succeeded INTEGER NOT NULL CHECK(succeeded IN (0, 1)),
+        created_at INTEGER NOT NULL
     ))",
           R"(CREATE TABLE IF NOT EXISTS scheduled_tasks (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -138,7 +146,9 @@ namespace insoulforge {
           "CREATE INDEX IF NOT EXISTS idx_chat_records_time ON chat_records(session_id, created_at DESC)",
           "CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_status ON scheduled_tasks(status, remind_time)",
           "CREATE INDEX IF NOT EXISTS idx_long_term_memory_group ON long_term_memory(session_id)",
-          "CREATE INDEX IF NOT EXISTS idx_person_memory_entries_user_id ON person_memory_entries(user_id, id)"};
+          "CREATE INDEX IF NOT EXISTS idx_person_memory_entries_user_id ON person_memory_entries(user_id, id)",
+          "CREATE INDEX IF NOT EXISTS idx_llm_request_stats_slot_time ON llm_request_stats(role, slot_index, "
+          "created_at)"};
 
         auto getUserVersion(sqlite3 *db) -> i32 {
             const Statement stmt(db, "PRAGMA user_version");
@@ -172,24 +182,44 @@ namespace insoulforge {
             }
 
             // 在执行任何写入前检查兼容范围，旧库必须先用 v1.7.x 完成中转升级。
-            if (version < kMinimumSupportedVersion)
+            if (version < kMinimumSupportedVersion) {
                 throw DbError(std::format(
                   "数据库版本 v{} 过旧，最低支持 v{}（InSoulForge v1.7.0）。"
                   "请先运行支持旧库迁移的 InSoulForge v1.7.x（例如 v1.7.2）完成数据库升级，再安装当前版本。",
                   version, kMinimumSupportedVersion));
-            if (version > kLatestVersion)
+            }
+            if (version > kLatestVersion) {
                 throw DbError(std::format(
                   "数据库版本 v{} 高于当前程序支持的 v{}，请使用匹配或更新的程序版本。", version, kLatestVersion));
-            if (version == kLatestVersion)
+            }
+            if (version == kLatestVersion) {
                 return;
+            }
 
             // steps[i] 将 kMinimumSupportedVersion + i 升级到下一版本。
-            constexpr std::array steps = {
-              &migrateV24ToV25, +[](sqlite3 *db) {
+            constexpr std::array steps = {&migrateV24ToV25,
+              +[](sqlite3 *db) {
                   const Statement columns(db, "PRAGMA table_info(person_memories)");
-                  while (columns.step())
-                      if (columns.getText(1) == "estimated_tokens") return;
+                  while (columns.step()) {
+                      if (columns.getText(1) == "estimated_tokens") {
+                          return;
+                      }
+                  }
                   execSQL(db, "ALTER TABLE person_memories ADD COLUMN estimated_tokens INTEGER NOT NULL DEFAULT 0");
+              },
+              +[](sqlite3 *db) {
+                  execSQL(db, R"(CREATE TABLE IF NOT EXISTS llm_request_stats (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        role TEXT NOT NULL,
+        slot_index INTEGER NOT NULL,
+        succeeded INTEGER NOT NULL CHECK(succeeded IN (0, 1)),
+        created_at INTEGER NOT NULL
+    ))");
+                  execSQL(db, "CREATE INDEX IF NOT EXISTS idx_llm_request_stats_slot_time ON llm_request_stats(role, "
+                              "slot_index, created_at)");
+                  execSQL(db, "UPDATE llm_usage SET role = 'routerLlm' WHERE role = 'router'");
+                  execSQL(db, "UPDATE llm_usage SET role = 'routerJev' WHERE role = 'jev'");
+                  execSQL(db, "UPDATE llm_usage SET role = 'executor' WHERE role = 'executorFallback'");
               }};
             static_assert(steps.size() == kLatestVersion - kMinimumSupportedVersion);
             Logger::info(

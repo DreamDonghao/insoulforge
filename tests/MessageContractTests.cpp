@@ -51,6 +51,7 @@
 #include <workflow/agent/llm/prompts/ExecutorSystemPrompt.hpp>
 #include <workflow/agent/llm/prompts/PromptService.hpp>
 #include <workflow/agent/llm/prompts/PromptStore.hpp>
+#include <workflow/agent/llm/usage/ModelStatsStore.hpp>
 #include <workflow/agent/llm/usage/UsageStore.hpp>
 #include <workflow/agent/memory/LongTermMemoryStore.hpp>
 #include <workflow/agent/memory/MemoryStore.hpp>
@@ -571,10 +572,12 @@ namespace {
         auto &database = insoulforge::Database::instance();
         check(database.initialize(":memory:").has_value(), "initializes database", kTestName);
         auto &config = insoulforge::Config::instance();
-        const auto originalJev = config.jev;
-        const auto originalRouter = config.router;
-        config.jev = {};
-        config.router = {};
+        const auto originalJev = config.routerJev;
+        const auto originalJevEnabled = config.routerJevEnabled;
+        const auto originalRouter = config.routerLlm;
+        config.routerJev = {};
+        config.routerJevEnabled = false;
+        config.routerLlm = {};
 
         const insoulforge::json plainSnapshot = insoulforge::json::array(
           {{{"executor_processed", false}, {"message_id", "plain"}, {"sender", {{"user_id", "11"}}},
@@ -582,18 +585,19 @@ namespace {
         const auto fallback =
           drogon::sync_wait(insoulforge::MessageRouter::route(insoulforge::SessionId::group("100"), plainSnapshot));
         check(fallback.shouldReply, "unconfigured jev falls back to existing fail-open path", kTestName);
-        check(fallback.reason == "Router 请求失败", "fallback reason is unchanged", kTestName);
+        check(fallback.reason == "Router LLM 请求失败", "fallback reason is unchanged", kTestName);
 
         const insoulforge::json shortSnapshot = insoulforge::json::array(
           {{{"executor_processed", false}, {"message_id", "short"}, {"sender", {{"user_id", "11"}}},
             {"segments", insoulforge::json::array({{{"type", "text"}, {"text", "嗯"}}})}}});
         const auto shortMessage =
           drogon::sync_wait(insoulforge::MessageRouter::route(insoulforge::SessionId::group("100"), shortSnapshot));
-        check(shortMessage.shouldReply && shortMessage.reason == "Router 请求失败",
+        check(shortMessage.shouldReply && shortMessage.reason == "Router LLM 请求失败",
           "single-character message reaches the same routing fallback as ordinary text", kTestName);
 
-        config.jev = originalJev;
-        config.router = originalRouter;
+        config.routerJev = originalJev;
+        config.routerJevEnabled = originalJevEnabled;
+        config.routerLlm = originalRouter;
         database.close();
     }
 
@@ -1284,7 +1288,7 @@ namespace {
         {
             const Statement tables(
               db, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'");
-            check(tables.step() && tables.getInt(0) == 15 && version() == SchemaMigrator::kLatestVersion,
+            check(tables.step() && tables.getInt(0) == 16 && version() == SchemaMigrator::kLatestVersion,
               "new installation creates all current tables and latest version directly", kTestName);
             const Statement obsolete(db,
               "SELECT COUNT(*) FROM sqlite_master WHERE name IN "
@@ -1798,11 +1802,12 @@ namespace {
                 }),
           "action tools register", kTestName);
         const auto oldConfig = insoulforge::Config::instance().imageGeneration;
-        auto &api = insoulforge::Config::instance().imageGeneration;
-        api.apiKey = "test";
-        api.baseUrl = "https://example.com";
-        api.path = "/images";
-        api.model = "test";
+        insoulforge::ImageGenerationConfig configuredImageGen;
+        configuredImageGen.apiKey = "test";
+        configuredImageGen.baseUrl = "https://example.com";
+        configuredImageGen.path = "/images";
+        configuredImageGen.model = "test";
+        insoulforge::Config::instance().imageGeneration = {configuredImageGen};
         bool foundGeneration = false;
         for (const auto &tool: registry.getTools({})) {
             const auto &definition = tool["function"];
@@ -1830,7 +1835,7 @@ namespace {
             {.sessionId = insoulforge::SessionId::group("123")}));
         check(result.find("尚未在管理后台上传") != std::string::npos, "missing image rejects before task starts",
           kTestName);
-        api = oldConfig;
+        insoulforge::Config::instance().imageGeneration = oldConfig;
         registry.unregisterPlugin("contract.character-image");
     }
 
@@ -2754,50 +2759,50 @@ namespace {
         auto &config = insoulforge::Config::instance();
         check(config.initialize(path.string()).has_value(), "new configuration initializes", kTestName);
         auto settings = config.getLLMConfig("imageGeneration");
-        check(settings["apiType"] == "openai" && settings["editPath"] == "/images/edits" &&
-                config.imageGeneration.apiType == "openai",
+        check(settings.is_array() && !settings.empty() && settings[0]["apiType"] == "openai" &&
+                settings[0]["editPath"] == "/images/edits" && config.imageGeneration[0].apiType == "openai",
           "new installations default to OpenAI", kTestName);
-        settings["baseUrl"] = "https://proxy.example.com/v1";
-        settings["model"] = "gpt-image-2.5-sunburst";
-        settings["editPath"] = "/custom/edits";
+        settings[0]["baseUrl"] = "https://proxy.example.com/v1";
+        settings[0]["model"] = "gpt-image-2.5-sunburst";
+        settings[0]["editPath"] = "/custom/edits";
         check(config.saveLLMConfig("imageGeneration", settings).has_value() &&
-                config.imageGeneration.editPath == "/custom/edits",
+                config.imageGeneration[0].editPath == "/custom/edits",
           "edit path updates at runtime", kTestName);
         for (const auto &invalid: insoulforge::json::array({"unknown", "", 123, nullptr})) {
             auto bad = settings;
-            bad["apiType"] = invalid;
+            bad[0]["apiType"] = invalid;
             check(!config.saveLLMConfig("imageGeneration", bad) && config.getLLMConfig("imageGeneration") == settings &&
-                    config.imageGeneration.apiType == "openai",
+                    config.imageGeneration[0].apiType == "openai",
               "invalid protocol preserves configuration", kTestName);
         }
         for (const auto &invalid: insoulforge::json::array({"", " \t", 123, nullptr})) {
             auto bad = settings;
-            bad["editPath"] = invalid;
+            bad[0]["editPath"] = invalid;
             check(!config.saveLLMConfig("imageGeneration", bad) && config.getLLMConfig("imageGeneration") == settings,
               "invalid edit path preserves configuration", kTestName);
         }
         auto oldClient = settings;
-        oldClient.erase("apiType");
-        oldClient.erase("editPath");
+        oldClient[0].erase("apiType");
+        oldClient[0].erase("editPath");
         check(config.saveLLMConfig("imageGeneration", oldClient).has_value() &&
                 nlohmann::json::parse(config.getLLMConfig("imageGeneration").dump()) ==
                   nlohmann::json::parse(settings.dump()),
           "older clients preserve protocol and edit path", kTestName);
-        settings["apiType"] = "openrouter";
+        settings[0]["apiType"] = "openrouter";
         check(config.saveLLMConfig("imageGeneration", settings).has_value() &&
-                config.imageGeneration.apiType == "openrouter",
+                config.imageGeneration[0].apiType == "openrouter",
           "protocol switches without restart", kTestName);
-        check(config.initialize(path.string()).has_value() && config.imageGeneration.apiType == "openrouter" &&
-                config.imageGeneration.editPath == "/custom/edits",
+        check(config.initialize(path.string()).has_value() && config.imageGeneration[0].apiType == "openrouter" &&
+                config.imageGeneration[0].editPath == "/custom/edits",
           "protocol persists after restart", kTestName);
         {
             std::ofstream output(path);
             output
               << R"({"llm":{"imageGeneration":{"apiKey":"old-key","baseUrl":"https://old.example.com","path":"/custom/images","model":"old-model"}}})";
         }
-        check(config.initialize(path.string()).has_value() && config.imageGeneration.apiType == "openrouter" &&
-                config.imageGeneration.path == "/custom/images" && config.imageGeneration.apiKey == "old-key" &&
-                config.getLLMConfig("imageGeneration")["apiType"] == "openrouter",
+        check(config.initialize(path.string()).has_value() && config.imageGeneration[0].apiType == "openrouter" &&
+                config.imageGeneration[0].path == "/custom/images" && config.imageGeneration[0].apiKey == "old-key" &&
+                config.getLLMConfig("imageGeneration")[0]["apiType"] == "openrouter",
           "legacy image settings retain their original protocol and connection", kTestName);
         std::filesystem::remove(path);
     }
@@ -2861,23 +2866,23 @@ namespace {
         }
         check(insoulforge::Config::instance().initialize(path.string()).has_value(), "initializes config", kTestName);
         const auto defaultGeneration = insoulforge::Config::instance().getLLMConfig("imageGeneration");
-        check(defaultGeneration.value("baseUrl", "") == "https://api.openai.com/v1",
+        check(defaultGeneration[0].value("baseUrl", "") == "https://api.openai.com/v1",
           "creates official image generation URL default", kTestName);
-        check(defaultGeneration.value("model", "") == "gpt-image-2.5-flare",
+        check(defaultGeneration[0].value("model", "") == "gpt-image-2.5-flare",
           "creates official image generation model default", kTestName);
         const auto executor = insoulforge::Config::instance().getLLMConfig("executor");
-        check(executor["topP"] == 0.8 && !executor.contains("top_P"),
+        check(executor[0]["topP"] == 0.8 && !executor[0].contains("top_P"),
           "startup converts legacy top_P before runtime reads", kTestName);
         {
             std::ifstream input(path);
             const auto persisted = insoulforge::json::parse(input);
-            check(persisted["llm"]["executor"]["topP"] == 0.8 && !persisted["llm"]["executor"].contains("top_P"),
+            check(persisted["llm"]["executor"][0]["topP"] == 0.8 && !persisted["llm"]["executor"][0].contains("top_P"),
               "converted configuration is persisted", kTestName);
         }
         const auto memory = insoulforge::Config::instance().getLLMConfig("memory");
-        check(memory.value("model", "") == "old-model", "inherits executor model", kTestName);
-        check(memory.value("maxTokens", 0) == 8192, "preserves old memory token limit", kTestName);
-        check(memory.value("temperature", 0.0) == 0.4, "preserves extraction sampling temperature", kTestName);
+        check(memory[0].value("model", "") == "old-model", "inherits executor model", kTestName);
+        check(memory[0].value("maxTokens", 0) == 8192, "preserves old memory token limit", kTestName);
+        check(memory[0].value("temperature", 0.0) == 0.4, "preserves extraction sampling temperature", kTestName);
         check(!insoulforge::Config::instance().getMemoryConfig().contains("memoryExtractMaxTokens"),
           "removes legacy token field", kTestName);
         auto &config = insoulforge::Config::instance();
@@ -3057,10 +3062,10 @@ namespace {
                     config.getQQConfig() == oldQQ && config.botName == "facade-bot",
               "invalid conversion leaves storage and runtime unchanged", kTestName);
         }
-        check(
-          !config.saveLLMConfig("router", {{"maxTokens", 100.5}}), "fractional token limits are rejected", kTestName);
-        check(!config.saveLLMConfig("router", {{"temperature", 3.0}}), "out-of-range sampling parameters are rejected",
-          kTestName);
+        check(!config.saveLLMConfig("routerLlm", insoulforge::json::array({{{"maxTokens", 100.5}}})),
+          "fractional token limits are rejected", kTestName);
+        check(!config.saveLLMConfig("routerLlm", insoulforge::json::array({{{"temperature", 3.0}}})),
+          "out-of-range sampling parameters are rejected", kTestName);
         const auto invalidPath = directory / "invalid.json";
         const std::string invalidContent =
           R"({"llm":{"router":{"maxTokens":4294967296}},"qq":{"botName":"not-applied"}})";
@@ -3077,11 +3082,11 @@ namespace {
             const std::string content{std::istreambuf_iterator(input), std::istreambuf_iterator<char>()};
             check(content == invalidContent, "conversion failure does not overwrite the source file", kTestName);
         }
-        config.executor.model = "unrelated-runtime-model";
+        config.executor[0].api.model = "unrelated-runtime-model";
         check(config.saveExecutionConfig({{"maxToolRounds", 16}}).has_value() &&
                 config.execution.maxToolRounds.load() == 16,
           "saving after failed initialization still uses the previous file", kTestName);
-        check(config.executor.model == "unrelated-runtime-model",
+        check(config.executor[0].api.model == "unrelated-runtime-model",
           "execution saves do not rewrite unrelated runtime fields", kTestName);
         check(config.initialize(path.string()).has_value() && config.execution.maxToolRounds.load() == 16 &&
                 config.botName == "facade-bot",
@@ -3153,9 +3158,9 @@ namespace {
 
         auto &config = insoulforge::Config::instance();
         const auto originalSelf = config.selfQQNumber;
-        const auto originalRouter = config.router;
+        const auto originalRouter = config.routerLlm;
         config.selfQQNumber = 42;
-        config.router = {};
+        config.routerLlm = {};
         auto message =
           insoulforge::json{{"executor_processed", false}, {"message_id", "auto-test"}, {"sender", {{"user_id", "11"}}},
             {"segments", insoulforge::json::array({{{"type", "text"}, {"text", "ordinary group message"}}})}};
@@ -3187,7 +3192,7 @@ namespace {
             insoulforge::RouterDecision::Action::REPLY,
           "private replies are unaffected", kTestName);
         config.selfQQNumber = originalSelf;
-        config.router = originalRouter;
+        config.routerLlm = originalRouter;
 
         auto command = insoulforge::json{{"session_id", "group:100"}, {"sender", {{"user_id", "11"}}},
           {"segments", insoulforge::json::array({{{"type", "text"}, {"text", "/autoreply on"}}})}};
@@ -3572,8 +3577,7 @@ namespace {
                 insoulforge::Config::instance().getExecutionConfig()["mcpMaxToolsPerEnable"] == 4 &&
                 insoulforge::Config::instance().getExecutionConfig()["mcpMaxToolsPerReply"] == 12,
           "old files receive MCP defaults", kTestName);
-        check(
-          insoulforge::Config::instance().executorFallback.model.empty(), "fallback is disabled by default", kTestName);
+        check(insoulforge::Config::instance().executor.size() == 1, "single slot is created by default", kTestName);
         check(insoulforge::Config::instance()
                 .saveExecutionConfig({{"maxToolRounds", 8}, {"futureSetting", true}})
                 .has_value(),
@@ -3705,7 +3709,8 @@ namespace {
         check(!insoulforge::Config::instance().saveMemoryConfig({{"contextWindowLimit", 23}}) &&
                 insoulforge::Config::instance().getMemoryConfig() == oldMemory,
           "memory write failure preserves memory state", kTestName);
-        check(!insoulforge::Config::instance().saveLLMConfig("router", {{"model", "not-saved"}}) &&
+        check(!insoulforge::Config::instance().saveLLMConfig(
+                "routerLlm", insoulforge::json::array({{{"model", "not-saved"}}})) &&
                 insoulforge::Config::instance().getAllLLMConfigs() == oldModels,
           "model write failure preserves memory state", kTestName);
         const auto invalidSave = insoulforge::Config::instance().saveMemoryConfig(nullptr);
@@ -3848,110 +3853,116 @@ namespace {
 
         check(insoulforge::Config::instance()
                 .saveLLMConfig(
-                  "image", {{"apiKey", "key"}, {"baseUrl", "https://example.com"}, {"path", "/v1/chat/completions"},
-                             {"model", "vision-model"}, {"maxTokens", 1536}, {"temperature", 0.4}, {"topP", 0.8},
-                             {"reasoningEffort", ""}, {"minConfidence", 0.2}})
+                  "image", insoulforge::json::array({{{"apiKey", "key"}, {"baseUrl", "https://example.com"},
+                             {"path", "/v1/chat/completions"}, {"model", "vision-model"}, {"maxTokens", 1536},
+                             {"temperature", 0.4}, {"topP", 0.8}, {"reasoningEffort", ""}, {"minConfidence", 0.2}}}))
                 .has_value(),
           "saves image config", kTestName);
-        check(!insoulforge::Config::instance().getLLMConfig("image").contains("minConfidence"),
+        check(!insoulforge::Config::instance().getLLMConfig("image")[0].contains("minConfidence"),
           "Jev threshold is not stored with other models", kTestName);
-        check(insoulforge::Config::instance().imageParams.maxTokens == 1536, "loads configured image max tokens",
+        check(insoulforge::Config::instance().image[0].params.maxTokens == 1536, "loads configured image max tokens",
           kTestName);
 
         check(insoulforge::Config::instance()
-                .saveLLMConfig(
-                  "imageGeneration", {{"apiKey", "image-key"}, {"baseUrl", "https://example.com/v1"},
-                                       {"path", "/images/generations"}, {"model", "test-image"}, {"maxTokens", 100}})
+                .saveLLMConfig("imageGeneration",
+                  insoulforge::json::array({{{"apiKey", "image-key"}, {"baseUrl", "https://example.com/v1"},
+                    {"path", "/images/generations"}, {"model", "test-image"}, {"maxTokens", 100}}}))
                 .has_value(),
           "saves image generation config", kTestName);
-        check(!insoulforge::Config::instance().getLLMConfig("imageGeneration").contains("maxTokens"),
+        check(!insoulforge::Config::instance().getLLMConfig("imageGeneration")[0].contains("maxTokens"),
           "image generation does not persist chat parameters", kTestName);
-        check(insoulforge::Config::instance().imageGeneration.model == "test-image", "loads image generation model",
+        check(insoulforge::Config::instance().imageGeneration[0].model == "test-image", "loads image generation model",
           kTestName);
 
-        check(
-          insoulforge::Config::instance()
-            .saveLLMConfig("memory", {{"apiKey", "memory-key"}, {"baseUrl", "https://memory.example.com/v1"},
-                                       {"path", "/chat/completions"}, {"model", "memory-model"}, {"maxTokens", 2048},
-                                       {"temperature", 0.4}, {"topP", 0.9}, {"reasoningEffort", "none"}})
-            .has_value(),
+        check(insoulforge::Config::instance()
+                .saveLLMConfig("memory",
+                  insoulforge::json::array({{{"apiKey", "memory-key"}, {"baseUrl", "https://memory.example.com/v1"},
+                    {"path", "/chat/completions"}, {"model", "memory-model"}, {"maxTokens", 2048}, {"temperature", 0.4},
+                    {"topP", 0.9}, {"reasoningEffort", "none"}}}))
+                .has_value(),
           "saves memory model config", kTestName);
         auto cacheConfig = insoulforge::Config::instance().getLLMConfig("executor");
-        check(!insoulforge::Config::instance().executorParams.promptCacheKeyEnabled, "cache key defaults to disabled",
-          kTestName);
-        check(!insoulforge::Config::instance().executorParams.sessionMarkerEnabled &&
-                !insoulforge::Config::instance().executorFallbackParams.sessionMarkerEnabled,
-          "session marker defaults to disabled for both reply models", kTestName);
-        cacheConfig["promptCacheKeyEnabled"] = true;
-        cacheConfig["sessionMarkerEnabled"] = true;
+        cacheConfig.push_back(cacheConfig[0]);
+        check(!insoulforge::Config::instance().executor[0].params.promptCacheKeyEnabled,
+          "cache key defaults to disabled", kTestName);
+        check(!insoulforge::Config::instance().executor[0].params.sessionMarkerEnabled,
+          "session marker defaults to disabled", kTestName);
+        cacheConfig[0]["promptCacheKeyEnabled"] = true;
+        cacheConfig[0]["sessionMarkerEnabled"] = true;
         check(insoulforge::Config::instance().saveLLMConfig("executor", cacheConfig).has_value() &&
-                insoulforge::Config::instance().executorParams.promptCacheKeyEnabled &&
-                insoulforge::Config::instance().executorParams.sessionMarkerEnabled &&
-                !insoulforge::Config::instance().executorFallbackParams.sessionMarkerEnabled,
-          "cache settings load independently for the primary model", kTestName);
+                insoulforge::Config::instance().executor.size() == 2 &&
+                insoulforge::Config::instance().executor[0].params.promptCacheKeyEnabled &&
+                insoulforge::Config::instance().executor[0].params.sessionMarkerEnabled &&
+                !insoulforge::Config::instance().executor[1].params.sessionMarkerEnabled,
+          "cache settings load independently per executor slot", kTestName);
         auto unchangedCacheConfig = cacheConfig;
-        unchangedCacheConfig.erase("promptCacheKeyEnabled");
-        unchangedCacheConfig.erase("sessionMarkerEnabled");
+        unchangedCacheConfig[0].erase("promptCacheKeyEnabled");
+        unchangedCacheConfig[0].erase("sessionMarkerEnabled");
         check(insoulforge::Config::instance().saveLLMConfig("executor", unchangedCacheConfig).has_value() &&
-                insoulforge::Config::instance().executorParams.promptCacheKeyEnabled &&
-                insoulforge::Config::instance().executorParams.sessionMarkerEnabled,
+                insoulforge::Config::instance().executor[0].params.promptCacheKeyEnabled &&
+                insoulforge::Config::instance().executor[0].params.sessionMarkerEnabled,
           "older clients preserve the cache settings when omitted", kTestName);
-        cacheConfig["promptCacheKeyEnabled"] = "true";
+        cacheConfig[0]["promptCacheKeyEnabled"] = "true";
         check(!insoulforge::Config::instance().saveLLMConfig("executor", cacheConfig),
           "cache key setting rejects non-boolean values", kTestName);
-        cacheConfig["promptCacheKeyEnabled"] = false;
-        cacheConfig["sessionMarkerEnabled"] = "true";
+        cacheConfig[0]["promptCacheKeyEnabled"] = false;
+        cacheConfig[0]["sessionMarkerEnabled"] = "true";
         check(!insoulforge::Config::instance().saveLLMConfig("executor", cacheConfig),
           "session marker setting rejects non-boolean values", kTestName);
-        cacheConfig["sessionMarkerEnabled"] = false;
+        cacheConfig[0]["sessionMarkerEnabled"] = false;
         check(insoulforge::Config::instance().saveLLMConfig("executor", cacheConfig).has_value() &&
-                !insoulforge::Config::instance().executorParams.promptCacheKeyEnabled &&
-                !insoulforge::Config::instance().executorParams.sessionMarkerEnabled,
+                !insoulforge::Config::instance().executor[0].params.promptCacheKeyEnabled &&
+                !insoulforge::Config::instance().executor[0].params.sessionMarkerEnabled,
           "cache settings can be disabled", kTestName);
         auto nonReplyConfig = insoulforge::Config::instance().getLLMConfig("memory");
-        nonReplyConfig["promptCacheKeyEnabled"] = true;
-        nonReplyConfig["sessionMarkerEnabled"] = true;
+        nonReplyConfig[0]["promptCacheKeyEnabled"] = true;
+        nonReplyConfig[0]["sessionMarkerEnabled"] = true;
         check(insoulforge::Config::instance().saveLLMConfig("memory", nonReplyConfig).has_value() &&
-                !insoulforge::Config::instance().memoryParams.promptCacheKeyEnabled &&
-                !insoulforge::Config::instance().memoryParams.sessionMarkerEnabled &&
-                !insoulforge::Config::instance().getLLMConfig("memory").contains("promptCacheKeyEnabled") &&
-                !insoulforge::Config::instance().getLLMConfig("memory").contains("sessionMarkerEnabled"),
+                !insoulforge::Config::instance().memory[0].params.promptCacheKeyEnabled &&
+                !insoulforge::Config::instance().memory[0].params.sessionMarkerEnabled &&
+                !insoulforge::Config::instance().getLLMConfig("memory")[0].contains("promptCacheKeyEnabled") &&
+                !insoulforge::Config::instance().getLLMConfig("memory")[0].contains("sessionMarkerEnabled"),
           "non-reply models do not persist or load cache settings", kTestName);
-        const auto primaryExecutor = insoulforge::Config::instance().getLLMConfig("executor");
-        check(insoulforge::Config::instance()
-                .saveLLMConfig("executorFallback",
-                  {{"apiKey", "fallback-key"}, {"baseUrl", "https://fallback.example.com/v1"},
-                    {"path", "/chat/completions"}, {"model", "fallback-model"}, {"maxTokens", 300},
-                    {"temperature", 0.5}, {"topP", 0.8}, {"reasoningEffort", "none"}, {"sessionMarkerEnabled", true}})
-                .has_value(),
-          "saves executor fallback config", kTestName);
-        check(insoulforge::Config::instance().executorFallback.model == "fallback-model" &&
-                insoulforge::Config::instance().executorFallbackParams.maxTokens == 300 &&
-                insoulforge::Config::instance().executorFallbackParams.sessionMarkerEnabled,
-          "loads independent fallback model and parameters", kTestName);
-        check(insoulforge::Config::instance().getLLMConfig("executor") == primaryExecutor,
-          "fallback configuration preserves primary executor", kTestName);
-        check(
-          insoulforge::Config::instance().memory.model == "memory-model", "loads independent memory model", kTestName);
-        check(insoulforge::Config::instance().memoryParams.maxTokens == 2048, "loads independent memory token limit",
+        const auto primaryExecutor = insoulforge::Config::instance().getLLMConfig("executor")[0];
+        auto twoExecutors = insoulforge::json::array({primaryExecutor,
+          {{"apiKey", "fallback-key"}, {"baseUrl", "https://fallback.example.com/v1"}, {"path", "/chat/completions"},
+            {"model", "fallback-model"}, {"maxTokens", 300}, {"temperature", 0.5}, {"topP", 0.8},
+            {"reasoningEffort", "none"}, {"sessionMarkerEnabled", true}}});
+        check(insoulforge::Config::instance().saveLLMConfig("executor", twoExecutors).has_value(),
+          "saves multi-slot executor config", kTestName);
+        check(insoulforge::Config::instance().executor.size() == 2 &&
+                insoulforge::Config::instance().executor[1].api.model == "fallback-model" &&
+                insoulforge::Config::instance().executor[1].params.maxTokens == 300 &&
+                insoulforge::Config::instance().executor[1].params.sessionMarkerEnabled,
+          "loads independent fallback slot model and parameters", kTestName);
+        check(insoulforge::Config::instance().getLLMConfig("executor")[0] == primaryExecutor,
+          "fallback slot configuration preserves primary executor", kTestName);
+        check(insoulforge::Config::instance().memory[0].api.model == "memory-model", "loads independent memory model",
           kTestName);
-        check(
-          insoulforge::Config::instance().memory.reasoningEffort == "none", "loads memory reasoning effort", kTestName);
+        check(insoulforge::Config::instance().memory[0].params.maxTokens == 2048,
+          "loads independent memory token limit", kTestName);
+        check(insoulforge::Config::instance().memory[0].api.reasoningEffort == "none", "loads memory reasoning effort",
+          kTestName);
 
         check(insoulforge::Config::instance()
-                .saveLLMConfig("jev", {{"apiKey", "key"}, {"baseUrl", "https://example.com"}, {"path", "/decisions"},
-                                        {"model", "jev-model"}, {"minConfidence", 0.8}})
+                .saveLLMConfig("routerJev",
+                  {{"enabled", true},
+                    {"models", insoulforge::json::array({{{"apiKey", "key"}, {"baseUrl", "https://example.com"},
+                                 {"path", "/decisions"}, {"model", "jev-model"}, {"minConfidence", 0.8}}})}})
                 .has_value(),
-          "saves Jev config", kTestName);
-        check(insoulforge::Config::instance().jevMinConfidence == 0.8, "loads configured Jev confidence threshold",
-          kTestName);
+          "saves Router Jev config", kTestName);
+        check(insoulforge::Config::instance().routerJev[0].minConfidence == 0.8 &&
+                insoulforge::Config::instance().isRouterJevEnabled(),
+          "loads configured Router Jev confidence threshold and switch", kTestName);
         check(insoulforge::Config::instance()
-                .saveLLMConfig("jev", {{"apiKey", "key"}, {"baseUrl", "https://example.com"}, {"path", "/decisions"},
-                                        {"model", "jev-model"}})
+                .saveLLMConfig(
+                  "routerJev", insoulforge::json::array({{{"apiKey", "key"}, {"baseUrl", "https://example.com"},
+                                 {"path", "/decisions"}, {"model", "jev-model"}}}))
                 .has_value(),
-          "preserves Jev threshold", kTestName);
-        check(insoulforge::Config::instance().getLLMConfig("jev")["minConfidence"] == 0.8,
-          "saving Jev without a threshold keeps the previous value", kTestName);
+          "preserves Router Jev threshold and switch", kTestName);
+        check(insoulforge::Config::instance().getLLMConfig("routerJev")[0]["minConfidence"] == 0.8 &&
+                insoulforge::Config::instance().isRouterJevEnabled(),
+          "saving Router Jev without a threshold or switch keeps previous values", kTestName);
         std::filesystem::remove(path);
         database.close();
     }
@@ -4348,6 +4359,82 @@ auto main() -> int {
     testImageDescriptionCacheStore();
     testImageGenerationResponse();
     testUsageSummaryUsesLatestRoleModel();
+    {
+        constexpr std::string_view kTestName = "model request stability stats and v27 migration";
+        auto &db = insoulforge::Database::instance();
+        check(db.initialize(":memory:").has_value(), "initializes stats database", kTestName);
+
+        // 验证 v26 -> v27 迁移升级规范化旧角色名并保留统计表
+        {
+            insoulforge::Statement(db.handle(), "DROP TABLE llm_request_stats").execOrThrow();
+            insoulforge::Statement(db.handle(),
+              "INSERT INTO llm_usage (role, model, total_tokens) VALUES ('router', 'r-m', 10), ('jev', 'j-m', 5), "
+              "('executorFallback', 'e-fb', 20)")
+              .execOrThrow();
+            insoulforge::Statement(db.handle(), "PRAGMA user_version = 26").execOrThrow();
+            insoulforge::SchemaMigrator::migrate(db.handle());
+            const insoulforge::Statement checkRoles(
+              db.handle(), "SELECT COUNT(*) FROM llm_usage WHERE role IN ('router', 'jev', 'executorFallback')");
+            const insoulforge::Statement checkMigrated(
+              db.handle(), "SELECT COUNT(*) FROM llm_usage WHERE role IN ('routerLlm', 'routerJev', 'executor')");
+            check(
+              checkRoles.step() && checkRoles.getInt(0) == 0 && checkMigrated.step() && checkMigrated.getInt(0) == 3,
+              "v27 migration normalizes historical usage role names", kTestName);
+        }
+
+        const auto oldTimestamp =
+          std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
+            .count() -
+          90000;
+        {
+            const insoulforge::Statement insertOld(db.handle(),
+              "INSERT INTO llm_request_stats (role, slot_index, succeeded, created_at) VALUES ('routerLlm', 0, 0, ?)");
+            insertOld.bind(1, oldTimestamp);
+            insertOld.execOrThrow();
+        }
+        insoulforge::ModelStatsStore::recordAttempt("routerLlm", 0, false);
+        insoulforge::ModelStatsStore::recordAttempt("routerLlm", 0, true);
+        insoulforge::ModelStatsStore::recordAttempt("routerLlm", 1, true);
+        insoulforge::ModelStatsStore::recordAttempt("executor", 0, true);
+
+        const insoulforge::AdminController controller;
+        drogon::HttpResponsePtr response;
+        const auto callback = [&response](const drogon::HttpResponsePtr &value) -> void { response = value; };
+        drogon::sync_wait(controller.getLLMRequestStats(drogon::HttpRequest::newHttpRequest(), callback));
+        const auto payload = insoulforge::parseJson(std::string(response->body()));
+        const auto &slot0 = payload["stats"]["routerLlm"]["0"];
+        check(slot0["totalRequests"] == 3 && slot0["totalFailures"] == 2 && slot0["last24hRequests"] == 2 &&
+                slot0["last24hFailures"] == 1 && slot0["last24hSuccessRate"] == 50.0,
+          "distinguishes 24h window from all-time totals", kTestName);
+        check(
+          payload["stats"]["routerLlm"]["1"]["totalRequests"] == 1, "records sibling slot independently", kTestName);
+
+        auto badReq = drogon::HttpRequest::newHttpRequest();
+        badReq->setParameter("slot", "0");
+        drogon::sync_wait(controller.clearLLMRequestStats(badReq, callback));
+        check(response->getStatusCode() == drogon::k400BadRequest, "rejects slot clear without role", kTestName);
+
+        auto clearSlotReq = drogon::HttpRequest::newHttpRequest();
+        clearSlotReq->setParameter("role", "routerLlm");
+        clearSlotReq->setParameter("slot", "0");
+        drogon::sync_wait(controller.clearLLMRequestStats(clearSlotReq, callback));
+        check(response->getStatusCode() == drogon::k200OK, "clears single slot", kTestName);
+        const auto afterSlotClear = insoulforge::ModelStatsStore::getAllStats();
+        check(!afterSlotClear["routerLlm"].contains("0") && afterSlotClear["routerLlm"]["1"]["totalRequests"] == 1 &&
+                afterSlotClear["executor"]["0"]["totalRequests"] == 1,
+          "single slot clear preserves sibling slots and other roles", kTestName);
+
+        auto clearRoleReq = drogon::HttpRequest::newHttpRequest();
+        clearRoleReq->setParameter("role", "routerLlm");
+        drogon::sync_wait(controller.clearLLMRequestStats(clearRoleReq, callback));
+        const auto afterRoleClear = insoulforge::ModelStatsStore::getAllStats();
+        check(!afterRoleClear.contains("routerLlm") && afterRoleClear["executor"]["0"]["totalRequests"] == 1,
+          "role clear preserves other roles", kTestName);
+
+        drogon::sync_wait(controller.clearLLMRequestStats(drogon::HttpRequest::newHttpRequest(), callback));
+        check(insoulforge::ModelStatsStore::getAllStats().empty(), "global clear empties all stats", kTestName);
+        db.close();
+    }
     testMessageListSnapshotsAndPersistence();
     testAgentMessageSnapshotOwnership();
     testMessageSnapshotAtomicReplacement();

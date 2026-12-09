@@ -21,6 +21,9 @@ namespace insoulforge::ImageGenerationService {
         std::string source; ///< 生成完成后为缓存 ID；解析 HTTP 响应阶段可为原始 URL
     };
 
+    /// @brief 判断当前配置中是否存在至少一项已配置完整的图片生成模型。
+    [[nodiscard]] auto hasConfiguredModel() -> bool;
+
     /// @brief 从 OpenAI 兼容的图片响应中提取第一张图片的 CQ 码。
     /// @return URL 或 base64 图片均可用；缺少图片或格式不受支持时返回空。
     [[nodiscard]] auto imageCode(const json &response) -> std::optional<GeneratedImage>;

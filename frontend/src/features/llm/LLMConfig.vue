@@ -1,12 +1,14 @@
 <script lang="ts" setup>
 /**
  * @file LLMConfig.vue
- * @brief LLM 配置管理组件
+ * @brief LLM 配置管理组件（含 Router LLM / Router Jev 双通道、优先级模型队列与稳定性统计）
  */
-import {computed, inject, reactive, ref, type Ref, onMounted} from 'vue'
-import type {LLMConfig} from '../../vite-env'
+import {computed, inject, onMounted, reactive, ref, type Ref} from 'vue'
+import type {ApiResponse, LLMConfig, LLMConfigsPayload, LLMRoleName, ModelSlotStats} from '../../vite-env'
 
 import {confirmDiscard} from '../../composables/useUnsavedChanges'
+import {useAdminWebSocket} from '../../composables/useAdminWebSocket'
+import {useCoalescedRefresh} from '../../composables/useCoalescedRefresh'
 import RequestError from '../../components/RequestError.vue'
 import {requestJson, requestError} from '../../utils/api'
 import LLMModelForm from './LLMModelForm.vue'
@@ -14,7 +16,7 @@ import SlidingTabs from '../../components/SlidingTabs.vue'
 
 const showToast = inject<(msg: string, isError?: boolean) => void>('showToast')
 
-const llmNames = ['router', 'executor', 'executorThinking', 'image', 'asr', 'imageGeneration', 'memory', 'embedding']
+const llmCategories = ['router', 'executor', 'executorThinking', 'image', 'asr', 'imageGeneration', 'memory', 'embedding'] as const
 const llmLabels: Record<string, string> = {
   router: '回复决策',
   executor: '回复生成',
@@ -25,26 +27,31 @@ const llmLabels: Record<string, string> = {
   memory: '记忆维护',
   embedding: '向量化'
 }
-const modelTabs = llmNames.map(key => ({key, label: llmLabels[key] || key}))
-const modelGroups: Record<string, {key: string, label: string}[]> = {
-  router: [{key: 'router', label: 'Router LLM'}, {key: 'jev', label: 'Jev（可选）'}],
-  executor: [{key: 'executor', label: '默认模型'}, {key: 'executorFallback', label: '备用模型（可选）'}]
+const modelTabs = llmCategories.map(key => ({key, label: llmLabels[key] || key}))
+
+const routerChannels: {key: 'routerLlm' | 'routerJev', label: string}[] = [
+  {key: 'routerLlm', label: 'Router LLM'},
+  {key: 'routerJev', label: 'Router Jev'}
+]
+
+const roleUsages: Record<LLMRoleName, string> = {
+  routerLlm: 'Router 的通用大模型决策通道。私聊直接使用；群聊在未启用 Router Jev、Jev 未采纳或 Jev 全部请求失败时使用。',
+  routerJev: 'Router 的群聊快速决策通道（可选）。启用后群聊优先请求 Router Jev；返回不明确、置信度不足或全部请求失败时交由 Router LLM 判断。',
+  executor: '用途：对话回复生成与工具调用循环。单轮请求失败时按列表顺序尝试下一模型，下一轮仍从首项开始。',
+  executorThinking: '用途：深度思考工具（deep_think）的推理求解阶段，最终回复仍由 Executor 组织。',
+  image: '用途：入站图片/动图识别描述及原图问答。',
+  asr: '用途：自动转写已启用会话的语音。填写 API 密钥后启用，按顺序使用首项可用服务识别。',
+  imageGeneration: '用途：异步文生图与参考图编辑，生成完成后直接发送到会话。',
+  memory: '用途：人物记忆提取、会话记忆整理与每日人物档案整理/压缩。',
+  embedding: '用途：长期记忆向量化（记忆写入与相似度检索时计算文本向量）。'
 }
 
-// 各配置的实际用途（与后端代码一致）
-const llmUsages: Record<string, string> = {
-  router: '启用并配置 Jev 后，群聊优先使用 Jev。Jev 未启用、配置不完整、判断不明确、置信度不足或请求失败时，由 Router LLM 判断。',
-  executor: '默认模型请求失败时可用备用模型，留空则关闭备用。',
-  executorThinking: '用途：深度思考模式的分析阶段（最终执行仍走 Executor）',
-  image: '用途：图片识别与描述',
-  asr: '自动转写已启用会话的语音。填写 API 密钥后启用，音频将发送到配置的语音识别服务。',
-  imageGeneration: '用途：异步文生图，生成完成后直接发送到会话',
-  memory: '用途：人物记忆提取、会话记忆与人物档案整理',
-  embedding: '用途：长期记忆向量化（记忆写入与检索时计算文本向量）'
-}
-const selectedLLM: Ref<string> = ref('router')
-const activeModel = ref('router')
-const modelVariants = computed(() => modelGroups[selectedLLM.value])
+const selectedCategory: Ref<string> = ref('router')
+const selectedRouterChannel: Ref<'routerLlm' | 'routerJev'> = ref('routerLlm')
+const activeRole = computed<LLMRoleName>(() =>
+  selectedCategory.value === 'router' ? selectedRouterChannel.value : (selectedCategory.value as LLMRoleName)
+)
+
 const modelForm = ref<InstanceType<typeof LLMModelForm> | null>(null)
 const canSwitchModel = (): boolean => {
   if (modelForm.value?.saving) {
@@ -53,40 +60,112 @@ const canSwitchModel = (): boolean => {
   }
   return confirmDiscard(modelForm.value?.dirty ?? false)
 }
-const selectModel = (name: string): void => {
-  if (name === selectedLLM.value || !canSwitchModel()) return
-  selectedLLM.value = name
-  activeModel.value = name
+
+const selectCategory = (name: string): void => {
+  if (name === selectedCategory.value || !canSwitchModel()) return
+  selectedCategory.value = name
 }
-const selectVariant = (name: string): void => {
-  if (name !== activeModel.value && canSwitchModel()) activeModel.value = name
+
+const selectRouterChannel = (channel: 'routerLlm' | 'routerJev'): void => {
+  if (channel !== selectedRouterChannel.value && canSwitchModel()) {
+    selectedRouterChannel.value = channel
+  }
 }
-const changeVariant = (event: Event): void => {
-  const select = event.currentTarget as HTMLSelectElement
-  selectVariant(select.value)
-  select.value = activeModel.value
+
+const changeRouterChannel = (event: Event): void => {
+  const input = event.currentTarget as HTMLInputElement
+  const target = input.value === 'routerJev' ? 'routerJev' : 'routerLlm'
+  selectRouterChannel(target)
+  input.checked = selectedRouterChannel.value === target
 }
-const llmConfigs = reactive<Record<string, LLMConfig>>({})
+
+const llmConfigs = reactive<Partial<Record<LLMRoleName, LLMConfig[]>>>({})
+const routerJevEnabled = ref(false)
+const requestStats = ref<Record<string, Record<string, ModelSlotStats>>>({})
+const clearingStats = ref(false)
+
 const loading = ref(false)
 const loadError = ref('')
+
+const {refresh: refreshStats} = useCoalescedRefresh(async signal => {
+  try {
+    const resp = await fetch('/admin/api/llm-request-stats', {signal})
+    if (signal.aborted || !resp.ok) return
+    const data = await resp.json()
+    if (!signal.aborted && data && typeof data.stats === 'object' && data.stats !== null) {
+      requestStats.value = data.stats
+    }
+  } catch {
+    // 统计刷新失败不打断模型表单编辑
+  }
+})
+
 const loadConfigs = async (): Promise<void> => {
   if (loading.value) return
   loading.value = true
   try {
-    const data = await requestJson<Record<string, LLMConfig>>('/admin/api/llm-configs')
-    if (!data || Array.isArray(data) || typeof data !== 'object' || !data.router) throw new Error('模型配置数据无效')
-    Object.assign(llmConfigs, data)
+    const data = await requestJson<LLMConfigsPayload>('/admin/api/llm-configs')
+    if (!data || Array.isArray(data) || typeof data !== 'object' || !Array.isArray(data.routerLlm)) {
+      throw new Error('模型配置数据无效')
+    }
+    routerJevEnabled.value = Boolean(data.routerJevEnabled)
+    const roles: LLMRoleName[] = ['routerLlm', 'routerJev', 'executor', 'executorThinking', 'image', 'asr', 'imageGeneration', 'memory', 'embedding']
+    for (const role of roles) {
+      if (Array.isArray(data[role])) {
+        llmConfigs[role] = data[role]
+      }
+    }
     loadError.value = ''
+    void refreshStats()
   } catch (cause) {
     loadError.value = requestError(cause, '模型配置加载失败')
   } finally {
     loading.value = false
   }
 }
+
 onMounted(loadConfigs)
 
-const updateConfig = (name: string, config: LLMConfig): void => {
-  llmConfigs[name] = config
+useAdminWebSocket(event => {
+  try {
+    const msg = JSON.parse(event.data)
+    if (msg.type === 'llm_request_stats_updated') {
+      void refreshStats()
+    }
+  } catch {
+    // ignore malformed events
+  }
+})
+
+const updateConfig = (name: string, models: LLMConfig[], enabled?: boolean): void => {
+  llmConfigs[name as LLMRoleName] = models
+  if (name === 'routerJev' && typeof enabled === 'boolean') {
+    routerJevEnabled.value = enabled
+  }
+}
+
+const clearRoleStats = async (slotIndex: number | null): Promise<void> => {
+  if (clearingStats.value) return
+  const role = activeRole.value
+  const params = new URLSearchParams({role})
+  if (slotIndex !== null) {
+    params.set('slot', String(slotIndex))
+  }
+  clearingStats.value = true
+  try {
+    const resp = await fetch(`/admin/api/llm-request-stats?${params.toString()}`, {method: 'DELETE'})
+    const data: ApiResponse = await resp.json()
+    if (resp.ok && data.success) {
+      showToast?.(slotIndex === null ? '已清空当前角色全部请求统计' : `已清空槽位 #${slotIndex + 1} 请求统计`)
+      await refreshStats()
+    } else {
+      showToast?.(data.error || '清空请求统计失败', true)
+    }
+  } catch {
+    showToast?.('清空请求统计失败，请检查网络连接', true)
+  } finally {
+    clearingStats.value = false
+  }
 }
 </script>
 
@@ -94,27 +173,38 @@ const updateConfig = (name: string, config: LLMConfig): void => {
   <div>
     <div class="page-header">
       <h1 class="page-title">模型配置</h1>
-      <p class="page-subtitle">配置各功能使用的模型与请求参数</p>
+      <p class="page-subtitle">配置各功能使用的优先级模型队列、请求参数及查看稳定性统计</p>
     </div>
 
     <RequestError :message="loadError" :busy="loading" @retry="loadConfigs"/>
     <p v-if="loading" role="status">加载中…</p>
-    <SlidingTabs v-if="!loadError && !loading" :model-value="selectedLLM" @update:model-value="selectModel" :items="modelTabs" label="模型功能" id-prefix="model-config">
+    <SlidingTabs v-if="!loadError && !loading" :model-value="selectedCategory" @update:model-value="selectCategory" :items="modelTabs" label="模型功能" id-prefix="model-config">
       <template #panel>
-        <div :key="selectedLLM" class="model-panel" :class="{'has-model-selector': modelVariants}">
-          <header v-if="modelVariants" class="model-panel-header">
+        <div :key="selectedCategory" class="model-panel" :class="{'has-router-selector': selectedCategory === 'router'}">
+          <header v-if="selectedCategory === 'router'" class="model-panel-header">
             <div>
-              <h2>{{ llmLabels[selectedLLM] }}</h2>
-              <p class="form-hint">{{ llmUsages[selectedLLM] }}</p>
+              <h2>回复决策（Router）</h2>
+              <p class="form-hint">{{ roleUsages[activeRole] }}</p>
             </div>
-            <select class="form-input model-selector" :aria-label="llmLabels[selectedLLM] + '模型'"
-                    :value="activeModel" :disabled="modelForm?.saving" @change="changeVariant">
-              <option v-for="variant in modelVariants" :key="variant.key" :value="variant.key">{{ variant.label }}</option>
-            </select>
+            <fieldset class="router-channel-group" :disabled="modelForm?.saving">
+              <legend class="sr-only">Router 决策通道</legend>
+              <label v-for="channel in routerChannels" :key="channel.key"
+                     class="channel-option" :class="{checked: selectedRouterChannel === channel.key}">
+                <input type="radio" name="router-channel" :value="channel.key"
+                       :checked="selectedRouterChannel === channel.key"
+                       @change="changeRouterChannel">
+                <span>{{ channel.label }}</span>
+              </label>
+            </fieldset>
           </header>
-          <p v-else class="form-hint">{{ llmUsages[selectedLLM] }}</p>
-          <LLMModelForm v-if="llmConfigs[activeModel]" :key="activeModel" ref="modelForm"
-                        :name="activeModel" :initial-config="llmConfigs[activeModel]" @saved="updateConfig"/>
+          <p v-else class="form-hint role-hint">{{ roleUsages[activeRole] }}</p>
+          <LLMModelForm v-if="llmConfigs[activeRole]" :key="activeRole" ref="modelForm"
+                        :name="activeRole" :initial-models="llmConfigs[activeRole]"
+                        :initial-enabled="routerJevEnabled"
+                        :role-stats="requestStats[activeRole]"
+                        :clearing-stats="clearingStats"
+                        @saved="updateConfig"
+                        @clear-stats="clearRoleStats"/>
         </div>
       </template>
     </SlidingTabs>
@@ -124,6 +214,10 @@ const updateConfig = (name: string, config: LLMConfig): void => {
 <style scoped>
 .model-panel {
   animation: model-panel-enter 160ms ease-out;
+}
+
+.role-hint {
+  margin: 0 0 12px;
 }
 
 .model-panel-header {
@@ -152,21 +246,68 @@ const updateConfig = (name: string, config: LLMConfig): void => {
   margin: 0;
 }
 
-.model-selector {
-  width: auto;
-  max-width: 100%;
-  min-height: 36px;
+.router-channel-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 4px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--input-bg) 75%, var(--card-bg));
 }
 
-.has-model-selector :deep(.config-section:first-child) {
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.channel-option {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 4px 12px;
+  border-radius: calc(var(--radius-sm) - 2px);
+  font-size: 13px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.channel-option input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.channel-option.checked {
+  background: var(--primary-softer);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.channel-option:focus-within {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.has-router-selector :deep(.config-section:first-child) {
   border-start-start-radius: 0;
   border-start-end-radius: 0;
 }
 
 @media (max-width: 760px) {
-  .model-selector {
-    min-height: 44px;
-    font-size: 16px;
+  .channel-option {
+    min-height: 40px;
+    font-size: 15px;
   }
 }
 
@@ -186,5 +327,4 @@ const updateConfig = (name: string, config: LLMConfig): void => {
     animation: none;
   }
 }
-
 </style>

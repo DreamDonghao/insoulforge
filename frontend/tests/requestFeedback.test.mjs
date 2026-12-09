@@ -242,10 +242,12 @@ test('model configuration load errors have a retry state which clears after succ
   await flush()
   assert.ok(state.loadError)
   assert.equal(state.loading, false)
-  globalThis.fetch = async () => response({router: {model: 'router'}})
+  globalThis.fetch = async url => url === '/admin/api/llm-request-stats'
+    ? response({stats: {}})
+    : response({routerJevEnabled: false, routerLlm: [{model: 'router'}]})
   await state.loadConfigs()
   assert.equal(state.loadError, '')
-  assert.equal(state.llmConfigs.router.model, 'router')
+  assert.equal(state.llmConfigs.routerLlm[0].model, 'router')
 })
 
 test('failed prompt loads cannot save an empty prompt and can be retried in place', async () => {
@@ -598,7 +600,12 @@ test('dashboard sections fail independently, retry in place and keep previous va
   globalThis.fetch = async url => {
     if (url === '/admin/api/groups') return response([{enabled: true, messageCount: 3}])
     if (url === '/admin/api/admins') throw new TypeError('offline')
-    if (url === '/admin/api/llm-configs') return response({router: {model: 'fixture-model'}})
+    if (url === '/admin/api/llm-configs') {
+      return response({
+        routerJevEnabled: false,
+        routerLlm: [{baseUrl: 'https://api.example.com', path: '/v1/chat/completions', model: 'fixture-model'}]
+      })
+    }
     return response([])
   }
   const state = mount('overview/Dashboard')
@@ -618,7 +625,7 @@ test('dashboard sections fail independently, retry in place and keep previous va
   assert.equal(state.adminCount, 2)
   assert.ok(state.dataState.admins.error)
   await state.loadLLMModels()
-  assert.equal(state.llmModels.router, 'fixture-model')
+  assert.equal(state.llmModels.routerLlm, 'fixture-model')
 })
 
 test('log disconnect is visible, reconnect catches up and unmount disconnects the dedicated socket', async t => {

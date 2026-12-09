@@ -62,8 +62,9 @@ namespace {
     } fixture;
 
     void require(const bool value, const std::string &message) {
-        if (!value)
+        if (!value) {
             throw std::runtime_error(message);
+        }
     }
 
     auto imageBytes() -> std::string {
@@ -90,10 +91,8 @@ namespace {
 
     auto testImageQuestions(const std::string endpoint) -> drogon::Task<> {
         auto &config = Config::instance();
-        config.image.baseUrl = endpoint;
-        config.image.path = "/vision-question";
-        config.image.apiKey = "fixture";
-        config.image.model = "vision-fixture";
+        config.image = {
+          {.api = {.apiKey = "fixture", .baseUrl = endpoint, .path = "/vision-question", .model = "vision-fixture"}}};
         auto &registry = ToolRegistry::instance();
         const auto sentBefore = fixture.messages().size();
         const json record = {{"message_id", "6001"}, {"segments", {{{"type", "text"}, {"text", "secret chat"}}}},
@@ -121,11 +120,11 @@ namespace {
         auto error =
           co_await registry.executeTool("ask_images", args, {.sessionId = insoulforge::SessionId::group("601")});
         require(error.contains("未找到该会话"), "image question read another session");
-        const auto model = config.image.model;
-        config.image.model.clear();
+        const auto model = config.image[0].api.model;
+        config.image[0].api.model.clear();
         error = co_await registry.executeTool("ask_images", args, context);
         require(error.contains("尚未配置"), "missing vision configuration was ignored");
-        config.image.model = model;
+        config.image[0].api.model = model;
 
         // The existing description cache remains active, but must never answer a specific question.
         require((co_await ImageDescriptionService::describe(
@@ -184,9 +183,9 @@ namespace {
                   fixture.visions().size() == beforeFailure,
           "image questions altered the automatic description cache");
         // Receiving an image must cache pixels and expose an ID even when vision is disabled.
-        config.image.model.clear();
+        config.image[0].api.model.clear();
         auto enriched = co_await MessageContentEnricher::enrichImages(record, SessionId::group("600"));
-        config.image.model = model;
+        config.image[0].api.model = model;
         const auto cachedId = getStr(enriched["assets"]["images"][0], "image_id");
         require(!cachedId.empty() && enriched["assets"]["images"][0]["recognition_status"] == "failed",
           "received image ID depends on recognition success");
@@ -232,10 +231,11 @@ namespace {
                 json entry = {{"type", "image"}, {"image_id", cachedId}, {"recognition_status", status},
                   {"description", "一只白猫"}};
                 json snapshot = {{"session_id", SessionId::group("600").toString()}};
-                if (std::string_view(location) == "assets")
+                if (std::string_view(location) == "assets") {
                     snapshot["assets"]["images"] = json::array({entry});
-                else
+                } else {
                     snapshot["segments"] = json::array({entry});
+                }
                 const auto beforeReuse = fixture.visions().size();
                 co_await registry.executeTool("send_image", sendById,
                   {.sessionId = SessionId::group("600"), .messageSnapshot = json::array({snapshot})});
@@ -281,11 +281,12 @@ namespace {
 
     auto testImageGeneration(const std::string endpoint) -> drogon::Task<> {
         auto &config = Config::instance();
-        config.imageGeneration.apiType = "openrouter";
-        config.imageGeneration.baseUrl = endpoint;
-        config.imageGeneration.path = "/image-generation";
-        config.imageGeneration.apiKey = "fixture";
-        config.imageGeneration.model = "fixture";
+        config.imageGeneration = {ImageGenerationConfig{}};
+        config.imageGeneration[0].apiType = "openrouter";
+        config.imageGeneration[0].baseUrl = endpoint;
+        config.imageGeneration[0].path = "/image-generation";
+        config.imageGeneration[0].apiKey = "fixture";
+        config.imageGeneration[0].model = "fixture";
         for (const auto &references: {std::vector<std::string>{}, std::vector<std::string>{"first"},
                std::vector<std::string>{"first", "second", "third"}}) {
             const auto result = co_await ImageGenerationService::generate(
@@ -299,9 +300,10 @@ namespace {
                 require(!request.contains("input_references"), "text generation unexpectedly attached references");
             } else {
                 require(request["input_references"].size() == references.size(), "references were dropped");
-                for (size_t index = 0; index < references.size(); ++index)
+                for (size_t index = 0; index < references.size(); ++index) {
                     require(request["input_references"][index]["image_url"]["url"] == references[index],
                       "reference order changed");
+                }
             }
         }
         fixture.failImage = true;
@@ -314,9 +316,9 @@ namespace {
         require(failed, "upstream rejection was silently ignored");
         fixture.failImage = false;
 
-        config.imageGeneration.apiType = "openai";
-        config.imageGeneration.path = "/v1/images/generations";
-        config.imageGeneration.editPath = "/custom/images/edits";
+        config.imageGeneration[0].apiType = "openai";
+        config.imageGeneration[0].path = "/v1/images/generations";
+        config.imageGeneration[0].editPath = "/custom/images/edits";
         for (const auto &references: {std::vector<std::string>{}, std::vector<std::string>{"first"},
                std::vector<std::string>{"first", "second", "third"}}) {
             co_await ImageGenerationService::generate(
@@ -329,9 +331,10 @@ namespace {
                 require(!request.contains("images"), "OpenAI text generation included images");
             } else {
                 require(request["images"].size() == references.size(), "OpenAI dropped references");
-                for (size_t index = 0; index < references.size(); ++index)
+                for (size_t index = 0; index < references.size(); ++index) {
                     require(request["images"][index] == json{{"image_url", references[index]}},
                       "OpenAI image_url must be a string in reference order");
+                }
             }
         }
 
@@ -370,21 +373,23 @@ namespace {
         const auto started = co_await registry.executeTool("generate_image", mixed,
           {.sessionId = insoulforge::SessionId::group("500"), .messageSnapshot = json::array({snapshotRecord})});
         require(started.contains("已启动"), "mixed reference task did not start");
-        for (int attempt = 0; attempt < 200 && fixture.messages().size() == sentBefore; ++attempt)
+        for (int attempt = 0; attempt < 200 && fixture.messages().size() == sentBefore; ++attempt) {
             co_await drogon::sleepCoro(drogon::app().getLoop(), 0.01);
+        }
         require(fixture.messages().size() == sentBefore + 1, "generated image was not delivered");
         const auto request = fixture.images().back();
         require(request["images"].size() == 3 && request["_testPath"] == "/custom/images/edits" &&
                   getStr(request, "prompt").starts_with("第一张参考图是你的角色形象图"),
           "mixed references lost the character image or retained duplicate chat references");
-        for (const auto &reference: request["images"])
+        for (const auto &reference: request["images"]) {
             require(reference["image_url"] == *ImageDescriptionService::staticImageDataUrl(imageBytes()),
               "references were not converted to image data URLs");
+        }
         co_await drogon::sleepCoro(drogon::app().getLoop(), 0.02);
         std::filesystem::current_path(originalPath);
         std::filesystem::remove_all(temporary);
-        config.imageGeneration.apiType = "openrouter";
-        config.imageGeneration.path = "/image-generation";
+        config.imageGeneration[0].apiType = "openrouter";
+        config.imageGeneration[0].path = "/image-generation";
 
         // A failed download must release the task slot without sending a text-only generation request.
         auto broken = record;
@@ -405,8 +410,9 @@ namespace {
             co_await drogon::sleepCoro(drogon::app().getLoop(), 0.01);
         }
         require(restarted, "failed download did not release the task slot");
-        for (int attempt = 0; attempt < 200 && fixture.messages().size() == sentBefore + 1; ++attempt)
+        for (int attempt = 0; attempt < 200 && fixture.messages().size() == sentBefore + 1; ++attempt) {
             co_await drogon::sleepCoro(drogon::app().getLoop(), 0.01);
+        }
         require(fixture.messages().size() == sentBefore + 2 && fixture.images().size() == imageRequestsBefore + 1 &&
                   fixture.images().back()["input_references"].size() == 1,
           "download failure generated an image or subsequent single-reference generation failed");
@@ -421,8 +427,9 @@ namespace {
                    {.sessionId = SessionId::group("503"), .messageSnapshot = json::array({idRecord})}))
                   .contains("已启动"),
           "ID generation task rejected visible image");
-        for (int attempt = 0; attempt < 200 && fixture.messages().size() == beforeIdGeneration; ++attempt)
+        for (int attempt = 0; attempt < 200 && fixture.messages().size() == beforeIdGeneration; ++attempt) {
             co_await drogon::sleepCoro(drogon::app().getLoop(), 0.01);
+        }
         require(fixture.messages().size() == beforeIdGeneration + 1 &&
                   fixture.images().back()["input_references"][0]["image_url"]["url"] == *cached->dataUrl(),
           "ID generation lost reference pixels");
@@ -481,9 +488,10 @@ namespace {
             }
         }
         const auto sends = fixture.messages();
-        for (size_t index = sentBefore; index < sends.size(); ++index)
+        for (size_t index = sentBefore; index < sends.size(); ++index) {
             require(sends[index]["user_id"] == 702 && !sends[index].contains("group_id"),
               "private send used internal session ID or group endpoint");
+        }
         require(workflow.getSessionMessages(target)->size() == 4 && !workflow.getSessionMessages(source) &&
                   workflow.getSessionMessages(insoulforge::SessionId::group("100"))->size() == callerRecords,
           "private sends were copied into the calling session");
@@ -530,8 +538,9 @@ namespace {
         SessionStore::updateSessionName(insoulforge::SessionId::group("400"), "查询测试群");
         json expected = json::array();
         std::string longText;
-        for (int index = 0; index < 250; ++index)
+        for (int index = 0; index < 250; ++index) {
             longText += "测";
+        }
         for (int index = 0; index < 25; ++index) {
             json record = {{"time", "2020-01-01 00:00:00"},
               {"sender", {{"user_id", "11"}, {"name", "Alice"}, {"card", "hidden card"}}},
@@ -655,9 +664,11 @@ namespace {
             require(db.initialize(":memory:").has_value(), "database initialization failed");
             config.oneBotTransport = "http";
             config.qqHttpHost = endpoint;
-            config.router.baseUrl = config.executor.baseUrl = config.memory.baseUrl = endpoint;
-            config.router.path = config.executor.path = config.memory.path = "/unexpected-model";
-            config.router.model = config.executor.model = config.memory.model = "fixture";
+            const ChatModelConfig unexpected{
+              .api = {.baseUrl = endpoint, .path = "/unexpected-model", .model = "fixture"}};
+            config.routerLlm = {unexpected};
+            config.executor = {unexpected};
+            config.memory = {unexpected};
             auto &agent = AgentSystem::instance();
             require(agent.initialize(db, "test-bot").has_value(), "agent initialization failed");
             auto &workflow = EventWorkflow::instance();
@@ -754,8 +765,9 @@ namespace {
             for (const auto right: {1, 4, 64}) {
                 fixture.qzoneRight = right;
                 json args = {{"content", "visibility fixture"}};
-                if (right != 1)
+                if (right != 1) {
                     args["ugc_right"] = right;
+                }
                 result = co_await registry.executeTool(
                   "send_qzone_msg", args, {.sessionId = insoulforge::SessionId::group("100")});
                 require(result.find("fixture-tid") != std::string::npos,
@@ -812,8 +824,9 @@ auto main() -> int {
         std::string key) {
           const auto id = SessionId::parse(key);
           auto response = jsonResponse(id ? json{{"sessionId", id->toString()}} : json{{"error", id.error()}});
-          if (!id)
+          if (!id) {
               response->setStatusCode(drogon::k400BadRequest);
+          }
           callback(response);
       },
       {drogon::Post});
@@ -839,8 +852,9 @@ auto main() -> int {
           }
           auto response = drogon::HttpResponse::newHttpResponse();
           response->setContentTypeCode(drogon::CT_APPLICATION_JSON);
-          if (fixture.visionMode == 1)
+          if (fixture.visionMode == 1) {
               response->setStatusCode(drogon::k400BadRequest);
+          }
           const json body = {{"choices",
             {{{"message", {{"role", "assistant"}, {"content", fixture.visionMode == 2 ? "" : "vision answer"}}}}}}};
           response->setBody(body.dump());
@@ -858,8 +872,9 @@ auto main() -> int {
               }
               auto response = drogon::HttpResponse::newHttpResponse();
               response->setContentTypeCode(drogon::CT_APPLICATION_JSON);
-              if (fixture.failImage)
+              if (fixture.failImage) {
                   response->setStatusCode(drogon::k400BadRequest);
+              }
               const json imageData = request->path() == "/v1/images/generations"
                                        ? json{{"url", "http://" + request->getHeader("host") + "/reference.png"}}
                                        : json{{"b64_json", insoulforge::Image::encode(imageBytes())}};

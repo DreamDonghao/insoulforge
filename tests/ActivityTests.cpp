@@ -86,12 +86,12 @@ namespace {
         auto &config = Config::instance();
         auto &database = Database::instance();
         require(database.initialize((root / "fixture.db").string()).has_value(), "workflow fixture database failed");
-        for (const auto *role: {"router", "executor"}) {
+        for (const auto *role: {"routerLlm", "executor"}) {
             auto settings = config.getLLMConfig(role);
-            settings["baseUrl"] = endpoint;
-            settings["path"] = "/activity-model";
-            settings["model"] = role;
-            settings["maxRetries"] = 0;
+            settings[0]["baseUrl"] = endpoint;
+            settings[0]["path"] = "/activity-model";
+            settings[0]["model"] = role;
+            settings[0]["maxRetries"] = 0;
             require(config.saveLLMConfig(role, settings).has_value(), "model fixture configuration failed");
         }
         auto qq = config.getQQConfig();
@@ -600,7 +600,7 @@ auto main() -> int {
     drogon::app().registerHandler("/activity-model",
       [](const drogon::HttpRequestPtr &request, std::function<void(const drogon::HttpResponsePtr &)> &&callback) {
           const auto body = json::parse(request->body());
-          const auto isRouter = getStr(body, "model") == "router";
+          const auto isRouter = getStr(body, "model") == "routerLlm";
           if (isRouter) {
               ++routerRequests;
               std::lock_guard lock(fixtureMutex);

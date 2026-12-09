@@ -213,7 +213,7 @@ EventWorkflow::enqueueOneBotEvent
     ▼
 MessageRouter
     │ 只读冻结上下文；Router 根据未处理入站消息应用私聊、@机器人及普通系统任务的硬规则
-    │ 群聊可选走 Jev；低置信度、不明确或失败时调用 Router LLM
+    │ 群聊可选先走 Router Jev 通道；低置信度、不明确或请求失败时交由独立的 Router LLM 通道
     │ Activity judge 仍按上下文判断，silent 由 Router 直接跳过，force 直接执行
     │ 输出 RouterDecision：SKIP / REPLY + 策略（语气、长度）
     ▼
@@ -270,18 +270,18 @@ MessageService → OneBot API
   不包含消息 ID、引用目标、媒体索引、工具执行历史或召回记忆；共享背景不能作为当前会话指令。回复期间保持快照不变，不额外限制全局预算。
 - 拍一拍、入群、退群均归一化为类型化消息段：`poke`、`member_event`。拍一拍不再按参与者区分，所有拍一拍通知均与普通消息一样交由
   Router 决策。
-- Router 只判断当前上下文是否仍需回复，不绑定触发消息。空快照及群自动回复开关先于 Jev；硬规则只扫描未处理入站消息，由 Router 统一执行。
-  Jev 和 Router LLM 共用同一份上下文 JSON，从冻结快照取最近 `memory.jevWindowSize` 条消息。默认 10 条，支持热更新，实际范围受
+- Router（回复决策）包含 `Router Jev` 与 `Router LLM` 两个独立的决策模型通道，只判断当前上下文是否仍需回复，不绑定触发消息。空快照及群自动回复开关先于模型判断；硬规则只扫描未处理入站消息，由 Router 统一执行。
+  `Router Jev` 和 `Router LLM` 共用同一份上下文 JSON，从冻结快照取最近 `memory.routerWindowSize` 条消息（旧配置 `jevWindowSize` 启动时自动迁移）。默认 10 条，支持热更新，实际范围受
   `contextWindowLimit` 限制。消息段压平为 `text`，保留 `message_id`、`reply_to` 和系统 Activity 的 `activity.mode`。
   路由消息省略时间、发送者角色和群名片，发送者显示名保留在 `sender`。
-  旧的 Router 批量滑动参数在加载配置时移除，原有 `jevWindowSize` 设置用于两条路由路径。
-  Router LLM 与 Jev 共用字段说明。Router LLM 将字段说明与路由提示合并为一条 system 消息，另用一条 user 消息传入上下文 JSON。
+  旧的 Router 批量滑动参数在加载配置时移除，`routerWindowSize` 设置用于两条路由通道。
+  Router LLM 与 Router Jev 共用字段说明。Router LLM 将字段说明与路由提示合并为一条 system 消息，另用一条 user 消息传入上下文 JSON。
   静默计数取最近一条机器人记录之后的消息数，当前范围内没有机器人记录时取消息总数。
   路由按已发出的消息是否覆盖当前问题或话题判断是否还值得回复，
   不以单条消息类型、机器人刚发言或是否出现提问单独决定。skip 不会安排延时自动回复。
-- Jev 一次请求给出 `action`、`tone` 和 `maxLength`。仅当 `answers.action.choice` 为 `reply` / `skip` 且
-  `answers.action.confidence` 有效并达到 `jevMinConfidence` 时采纳；`unclear`、低置信度、响应异常或请求失败均交给原有
-  Router LLM。`probabilities.reply` 不是当前阈值的比较对象。Jev 默认超时 10 秒、不重试，可在模型配置中调整；Router LLM 兜底仍保留原有
+- Router Jev 一次请求给出 `action`、`tone` 和 `maxLength`。仅当 `answers.action.choice` 为 `reply` / `skip` 且
+  `answers.action.confidence` 有效并达到当前节点 `minConfidence` 时采纳；网络/HTTP/协议异常时按 `routerJev` 数组继续尝试下一节点，`unclear`、低置信度或全部 `routerJev` 节点失败时交由独立的
+  `Router LLM` 通道。`probabilities.reply` 不是当前阈值的比较对象。Router Jev 默认超时 10 秒、不重试，可在各候选节点中独立调整；Router LLM 所有候选节点均失败或输出决策无效时仍保留原有
   fail-open 行为。
 - 预处理、路由、执行或发送的异常均限制在当前消息或当前处理任务内，不能使同会话队列停滞。工作流不使用轮询或忙等待。
 
@@ -465,8 +465,8 @@ Router 在系统消息和明确 @ 机器人规则之后、Jev/Router 模型请�
 `GET/POST /admin/api/group/{groupId}/prompt` 读取或保存字符串 `additionalPrompt`，空字符串清空设置；
 群列表仅返回 `hasAdditionalPrompt`，避免批量传输全文。此设置仅通过管理后台编辑，不提供群命令。
 
-`ConfigStore` 将 LLM API 配置（router / jev / executor / executorFallback / executorThinking / image / imageGeneration / memory / embedding）、QQ Bot 配置、记忆和执行参数统一写入
-`data/config.json`。聊天模型可设置 `maxTokens`、`temperature`、`topP` 和 `reasoningEffort`；Embedding、Jev 与图片生成不使用这些采样参数。
+`ConfigStore` 将 9 类模型角色配置（`routerLlm` / `routerJev` / `executor` / `executorThinking` / `image` / `asr` / `imageGeneration` / `memory` / `embedding`，每类均为 1～10 项的有序优先级数组，另含布尔开关 `routerJevEnabled`）、QQ Bot 配置、记忆和执行参数统一写入
+`data/config.json`。聊天模型可设置 `maxTokens`、`temperature`、`topP` 和 `reasoningEffort`；向量化、Router Jev、语音识别与图片生成不使用这些采样参数。旧版单对象角色配置（含 `router`、`jev` 及已填写的 `executorFallback`）在启动加载时由 `ConfigMigration` 自动迁移为当前角色名与数组结构。
 后台上传的角色参考图单独保存在 `data/character-image`，不写入配置或公开静态目录；部署时沿用现有 `data/` 持久化挂载。
 `main` 只调用 `Config::initialize("data/config.json")`，统一完成文件读取、迁移、类型转换和运行时加载。
 `ConfigStore` 是配置系统内部的持久化实现，业务代码和管理接口通过 `Config` 读写配置，不分别初始化两层。
@@ -486,15 +486,15 @@ Agent 初始化通过返回值报告工具和提示词加载结果，失败时�
 启动初始化必须显式传递实际依赖：`AgentSystem::initialize(database, config.botName)` 将已初始化的数据库
 传给自定义工具查询和提示词初始化，将机器人名称传给内置工具注册。定时任务工具说明使用传入名称，
 不在注册阶段读取全局配置。运行时提示词接口仍沿用进程级数据库，初始化流程使用显式数据库重载。
-Jev 默认指向 OpenRouter Decisions API，`llm.jev.enabled` 默认为 `false`。旧文件缺少开关时，根据去除首尾空白后的 API Key 是否非空补写开关；
-旧客户端保存时省略该字段会保留当前值。路由先检查开关，再检查 API Key、服务地址、路径和模型名，关闭或配置不完整时由 Router LLM 判断。
-`minConfidence` 默认 0.6，限制在 0～1，
+Router Jev 默认指向 OpenRouter Decisions API，`llm.routerJevEnabled` 默认为 `false`。旧文件缺少开关时，根据去除首尾空白后的 API Key 是否非空补写开关；
+保存模型数组省略该字段时保留当前开关值。路由先检查开关，再按 `llm.routerJev` 数组顺序检查 API Key、服务地址、路径和模型名，关闭或全部未采纳/失败时由 `Router LLM` 判断。
+每个 `routerJev` 候选节点的 `minConfidence` 默认 0.6，限制在 0～1，
 可在管理后台修改并即时更新运行时配置。启动时若文件不存在则创建默认配置；若
 JSON 损坏则备份为 `config.json.broken.<时间戳>` 后重建；缺失或类型不匹配的字段会补默认值并回写。管理后台保存时先写入临时文件，再原子替换原文件。
 
-`llm.executorFallback` 是可选的回复兜底模型，配置结构与 `executor` 相同，默认留空。每轮先请求默认 Executor；网络错误、HTTP 错误或无效响应导致现有重试失败后，使用相同对话上下文和工具列表请求兜底模型。兜底不额外消耗工具迭代轮数，不重复执行已完成的工具；下一轮及下一次回复仍先请求默认模型。两者均失败时结束本次回复流程，用量以 `executorFallback` 单独统计。
+所有模型角色均按各自的候选数组索引顺序（`0, 1, 2...`）依次尝试：首项模型在耗尽自身 `maxRetries` 或上层业务内容解析失败后自动切换到第二项，再失败切换到第三项，未配置完整的槽位自动跳过；新增备用槽位默认 `maxRetries = 0` 以避免串行重试延迟叠加。对 `executor` 而言，单轮降级不额外消耗工具迭代轮数、不重复执行已完成工具，下一轮仍从首项模型开始；对 `memory` 维护任务，收到取消信号后立即中止，不会继续切换到后续备用模型；对 `image` 描述缓存，任意已配置候选模型的成功缓存均可直接复用。
 
-默认回复模型和兜底模型可分别开启“首条用户消息发送会话标识”（`sessionMarkerEnabled`，默认关闭）。开启后，请求在 `system` 消息后插入一条独立的 `user` 消息，内容为稳定的会话标识，例如 `insoulforge:executor:group:123456`，之后接原有上下文和工具交互消息。适用于支持连续两条 `user` 消息且按首条用户消息识别会话的接口。此开关与“发送提示词缓存键”（`promptCacheKeyEnabled`）独立。
+`executor` 数组的每个候选节点可分别开启“首条用户消息发送会话标识”（`sessionMarkerEnabled`，默认关闭）。开启后，请求在 `system` 消息后插入一条独立的 `user` 消息，内容为稳定的会话标识，例如 `insoulforge:executor:group:123456`，之后接原有上下文和工具交互消息。适用于支持连续两条 `user` 消息且按首条用户消息识别会话的接口。此开关与“发送提示词缓存键”（`promptCacheKeyEnabled`）独立。
 
 `Config` 单例提供业务使用的运行时配置。提示词由 `PromptService` 管理（`executor_system` /
 `router_system`），支持 `{botName}` 占位符，修改后写回数据库。
@@ -506,8 +506,7 @@ JSON 损坏则备份为 `config.json.broken.<时间戳>` 后重建；缺失或�
 每次回复固定读取一次上限，后台修改不打断正在运行的循环。新增同类执行参数时，在这个节点、接口和页面中扩展，
 不用添加到 LLM 采样参数或自定义工具脚本设置里。
 
-**用量统计**：聊天模型与 Jev 调用通过 `LlmClient::logUsage` 记录模型与 token 用量；Jev 客户端先将
-`input_tokens` / `output_tokens` 映射到现有记账字段，角色记为 `jev`。后台「用量统计」页读取 `/admin/api/usage` 展示。
+**用量与请求稳定性统计**：聊天模型、向量模型与 Router Jev 调用通过 `LlmClient::logUsage` 记录模型与 token 用量（Router Jev 记为 `routerJev`，Router LLM 记为 `routerLlm`，数据库 v27 自动归一化历史角色名），后台「用量统计」页读取 `/admin/api/usage` 展示。同时，`ModelStatsStore` 在 SQLite `llm_request_stats` 表中按 `(role, slot_index)` 记录每次实际发起的底层请求（含每次重试尝试及业务解析结果）成功或失败状态；后台「模型配置」页通过 `GET/DELETE /admin/api/llm-request-stats` 展示各槽位累计与近 24 小时的请求数、失败数及成功率，支持按单槽位或角色手动清空，修改模型参数不清空统计，删除末尾槽位仅在界面隐藏而不删除数据库记录。
 
 ### 数据库
 

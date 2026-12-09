@@ -425,16 +425,23 @@ namespace insoulforge::ExecutorAgent {
                     messages[1]["content"] = dumpJson(context);
                 }
                 auto requestMessages = buildIterationMessages(messages, round + 1, maxToolRounds, std::move(mcpState));
-                // 兜底只重试当前请求，不改变后续轮次的默认模型，也不重新执行工具。
-                const bool fallbackConfigured = LlmClient::isConfigured(config.executorFallback);
-                auto respJson =
-                  co_await LlmClient::requestChat("LLM", "executor", config.executor, config.executorParams,
-                    fallbackConfigured ? requestMessages : std::move(requestMessages), roundTools, sessionId);
-                if (!respJson && fallbackConfigured) {
-                    Logger::warn(sessionId, "Executor", "默认模型请求失败，本次请求使用兜底模型");
-                    respJson =
-                      co_await LlmClient::requestChat("ExecutorFallback", "executorFallback", config.executorFallback,
-                        config.executorFallbackParams, std::move(requestMessages), roundTools, sessionId);
+                // 按模型数组顺序依次请求，单轮降级不改变后续轮次的起始模型，也不重新执行工具。
+                const auto executorConfigs = config.executorConfigs();
+                std::expected<json, std::string> respJson = std::unexpected("Executor 模型配置不完整");
+                for (size_t index = 0; index < executorConfigs.size(); ++index) {
+                    const auto &candidate = executorConfigs[index];
+                    if (!LlmClient::isConfigured(candidate.api)) {
+                        continue;
+                    }
+                    if (index > 0) {
+                        Logger::warn(
+                          sessionId, "Executor", std::format("前序模型请求失败，本次请求切换候选模型 #{}", index + 1));
+                    }
+                    respJson = co_await LlmClient::requestChat("LLM", "executor", candidate.api, candidate.params,
+                      requestMessages, roundTools, sessionId, LlmClient::ModelSlot{.role = "executor", .index = index});
+                    if (respJson) {
+                        break;
+                    }
                 }
                 if (!respJson) {
                     co_return failedDecision("Executor 模型请求失败");

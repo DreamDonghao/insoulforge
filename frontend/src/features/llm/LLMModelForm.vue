@@ -1,42 +1,134 @@
 <script lang="ts" setup>
 import NavIcon from '../../components/NavIcon.vue'
-import {computed, inject, reactive, ref, type Ref, watch} from 'vue'
+import {computed, inject, nextTick, ref, type Ref, watch} from 'vue'
 import FieldError from '../../components/FieldError.vue'
 import FieldHelp from '../../components/FieldHelp.vue'
-import {useFormValidation} from '../../composables/useFormValidation'
 import {I32_MAX, numberError} from '../../utils/validation'
 import {useUnsavedChanges} from '../../composables/useUnsavedChanges'
-import type {ApiResponse, LLMConfig} from '../../vite-env'
+import type {ApiResponse, LLMConfig, ModelSlotStats} from '../../vite-env'
 
-const props = defineProps<{name: string, initialConfig: LLMConfig}>()
-const hasParameters = computed(() => !['embedding', 'imageGeneration', 'asr'].includes(props.name))
-const hasGenerationParameters = computed(() => hasParameters.value && props.name !== 'jev')
-const isReplyModel = computed(() => ['executor', 'executorFallback'].includes(props.name))
-const emit = defineEmits<{saved: [name: string, config: LLMConfig]}>()
+const MAX_MODELS_PER_ROLE = 10
+
+const props = defineProps<{
+  name: string
+  initialModels?: LLMConfig[]
+  initialConfig?: LLMConfig
+  initialEnabled?: boolean
+  roleStats?: Record<string, ModelSlotStats>
+  clearingStats?: boolean
+}>()
+
+const emit = defineEmits<{
+  saved: [name: string, models: LLMConfig[], enabled?: boolean]
+  clearStats: [slotIndex: number | null]
+}>()
+
 const showToast = inject<(msg: string, isError?: boolean) => void>('showToast')
-const llmConfig = reactive<LLMConfig>({...props.initialConfig})
-watch(() => llmConfig.apiType, type => {
-  if (props.name !== 'imageGeneration') return
-  if (type === 'openai' && llmConfig.path === '/images') llmConfig.path = '/images/generations'
-  if (type === 'openrouter' && llmConfig.path === '/images/generations') llmConfig.path = '/images'
+
+const hasParameters = computed(() => !['embedding', 'imageGeneration', 'asr'].includes(props.name))
+const hasGenerationParameters = computed(() => hasParameters.value && props.name !== 'routerJev')
+const isReplyModel = computed(() => props.name === 'executor')
+
+const createDefaultFallbackSlot = (role: string): LLMConfig => {
+  const base: LLMConfig = {
+    apiKey: '',
+    baseUrl: role === 'routerJev' ? 'https://openrouter.ai/api/alpha' : '',
+    path: role === 'routerJev'
+      ? '/decisions'
+      : role === 'embedding'
+        ? '/embeddings'
+        : role === 'imageGeneration'
+          ? '/images/generations'
+          : role === 'asr'
+            ? '/v1/tools/asr'
+            : '/chat/completions',
+    model: role === 'routerJev' ? '~typesafe/jev-latest' : '',
+    maxTokens: role === 'routerLlm' ? 100 : role === 'executor' ? 150 : role === 'executorThinking' ? 512 : role === 'memory' ? 4000 : 1024,
+    temperature: role === 'routerLlm' ? 0.3 : role === 'memory' ? 0.4 : 0.7,
+    topP: 0.9,
+    reasoningEffort: '',
+    timeoutSeconds: role === 'embedding' ? 30 : role === 'routerJev' ? 10 : role === 'memory' || role === 'imageGeneration' ? 180 : 90,
+    maxRetries: 0,
+    proxyEnabled: false,
+    proxyUrl: '',
+  }
+  if (role === 'executor') {
+    base.promptCacheKeyEnabled = false
+    base.sessionMarkerEnabled = false
+  }
+  if (role === 'routerJev') {
+    base.minConfidence = 0.6
+  }
+  if (role === 'imageGeneration') {
+    base.apiType = 'openai'
+    base.editPath = '/images/edits'
+  }
+  return base
+}
+
+const normalizeModelsInput = (): LLMConfig[] => {
+  if (Array.isArray(props.initialModels) && props.initialModels.length > 0) {
+    return props.initialModels.map(item => ({...item}))
+  }
+  if (props.initialConfig) {
+    return [{...props.initialConfig}]
+  }
+  return [createDefaultFallbackSlot(props.name)]
+}
+
+const models = ref<LLMConfig[]>(normalizeModelsInput())
+const routerJevEnabled = ref<boolean>(Boolean(props.initialEnabled))
+const activeSlot = ref<number>(0)
+
+const activeConfig = computed<LLMConfig>(() => models.value[activeSlot.value] ?? models.value[0])
+
+watch(() => activeConfig.value?.apiType, type => {
+  if (props.name !== 'imageGeneration' || !activeConfig.value) return
+  if (type === 'openai' && activeConfig.value.path === '/images') activeConfig.value.path = '/images/generations'
+  if (type === 'openrouter' && activeConfig.value.path === '/images/generations') activeConfig.value.path = '/images'
 })
+
+const serializeState = (items: LLMConfig[], enabled: boolean): string =>
+  JSON.stringify(props.name === 'routerJev' ? {enabled, models: items} : {models: items})
+
 const saving: Ref<boolean> = ref(false)
-const savedConfig = ref(JSON.stringify(props.initialConfig))
-const dirty = computed(() => JSON.stringify(llmConfig) !== savedConfig.value)
+const savedState = ref<string>(serializeState(models.value, routerJevEnabled.value))
+const dirty = computed(() => serializeState(models.value, routerJevEnabled.value) !== savedState.value)
 useUnsavedChanges(() => dirty.value, () => saving.value)
-defineExpose({dirty, saving})
+
 const showApiKey: Ref<boolean> = ref(false)
 const rangeHintsDismissed = ref(false)
-watch(() => props.initialConfig, config => {
+const submitted = ref(false)
+const touched = ref<Record<string, boolean>>({})
+
+watch([() => props.initialModels, () => props.initialConfig, () => props.initialEnabled], () => {
   const preserveDraft = dirty.value || saving.value
-  savedConfig.value = JSON.stringify(config)
-  if (!preserveDraft) Object.assign(llmConfig, config)
+  const incoming = normalizeModelsInput()
+  const incomingEnabled = Boolean(props.initialEnabled)
+  savedState.value = serializeState(incoming, incomingEnabled)
+  if (!preserveDraft) {
+    models.value = incoming
+    routerJevEnabled.value = incomingEnabled
+    if (activeSlot.value >= models.value.length) {
+      activeSlot.value = Math.max(0, models.value.length - 1)
+    }
+  }
 })
+
 type NumericModelKey = 'timeoutSeconds' | 'maxRetries' | 'maxTokens' | 'temperature' | 'topP' | 'minConfidence'
-interface NumericModelField {key: NumericModelKey, label: string, hint: string, help: string, minimum: number, maximum: number, step: number | 'any'}
+interface NumericModelField {
+  key: NumericModelKey
+  label: string
+  hint: string
+  help: string
+  minimum: number
+  maximum: number
+  step: number | 'any'
+}
+
 const requestFields: NumericModelField[] = [
   {key: 'timeoutSeconds', label: '请求超时（秒）', hint: '1～3600 秒，整数。', help: '每次尝试独立计时，保存后对后续请求生效。', minimum: 1, maximum: 3600, step: 1},
-  {key: 'maxRetries', label: '失败重试次数', hint: '0～10 次，整数。', help: '不包含首次请求；0 表示不重试，每次重试间隔 1 秒。', minimum: 0, maximum: 10, step: 1},
+  {key: 'maxRetries', label: '失败重试次数', hint: '0～10 次，整数。', help: '不包含首次请求；0 表示不重试，重试耗尽或业务解析失败后切换下一模型。', minimum: 0, maximum: 10, step: 1},
 ]
 const generationFields: NumericModelField[] = [
   {key: 'maxTokens', label: '最大输出 Token', hint: '1～2147483647 Token，整数。', help: '实际输出上限受模型支持范围限制。', minimum: 1, maximum: I32_MAX, step: 1},
@@ -44,81 +136,226 @@ const generationFields: NumericModelField[] = [
   {key: 'topP', label: '采样范围（Top P）', hint: '0～1，允许小数。', help: '', minimum: 0, maximum: 1, step: 'any'},
 ]
 const decisionFields: NumericModelField[] = [
-  {key: 'minConfidence', label: '最低置信度', hint: '0～1，允许小数。', help: '低于此值时由 Router LLM 判断，默认 0.60', minimum: 0, maximum: 1, step: 'any'},
+  {key: 'minConfidence', label: '最低置信度', hint: '0～1，允许小数。', help: '低于此值时不采纳该节点结果，直接交由 Router LLM 判断，默认 0.60', minimum: 0, maximum: 1, step: 'any'},
 ]
-const parameterFields = computed(() => hasGenerationParameters.value ? generationFields : props.name === 'jev' ? decisionFields : [])
+const parameterFields = computed(() => hasGenerationParameters.value ? generationFields : props.name === 'routerJev' ? decisionFields : [])
 
-const fieldId = (key: string): string => `model-${props.name}-${key}`
-const {errors, fieldAttrs, validateForm} = useFormValidation(() => {
+const slotFieldId = (slotIndex: number, key: string): string => `model-${props.name}-${slotIndex}-${key}`
+const fieldId = (key: string): string => slotFieldId(activeSlot.value, key)
+
+const validateSlot = (cfg: LLMConfig, slotIndex: number): Record<string, string> => {
+  const id = (key: string): string => slotFieldId(slotIndex, key)
   const result: Record<string, string> = {
-    [fieldId('timeoutSeconds')]: numberError(llmConfig.timeoutSeconds, 1, 3600)
+    [id('timeoutSeconds')]: numberError(cfg.timeoutSeconds, 1, 3600)
   }
   if (props.name !== 'asr') {
-    result[fieldId('maxRetries')] = numberError(llmConfig.maxRetries, 0, 10)
-  } else if (llmConfig.apiKey?.trim()) {
-    if (!llmConfig.baseUrl?.trim()) result[fieldId('baseUrl')] = '请输入接口地址'
-    if (!llmConfig.path?.trim()) result[fieldId('path')] = '请输入请求路径'
+    result[id('maxRetries')] = numberError(cfg.maxRetries, 0, 10)
+  } else if (cfg.apiKey?.trim()) {
+    if (!cfg.baseUrl?.trim()) result[id('baseUrl')] = '请输入接口地址'
+    if (!cfg.path?.trim()) result[id('path')] = '请输入请求路径'
   }
   if (hasGenerationParameters.value) {
-    result[fieldId('maxTokens')] = numberError(llmConfig.maxTokens, 1, I32_MAX)
-    result[fieldId('temperature')] = numberError(llmConfig.temperature, 0, 2, false)
-    result[fieldId('topP')] = numberError(llmConfig.topP, 0, 1, false)
+    result[id('maxTokens')] = numberError(cfg.maxTokens, 1, I32_MAX)
+    result[id('temperature')] = numberError(cfg.temperature, 0, 2, false)
+    result[id('topP')] = numberError(cfg.topP, 0, 1, false)
   }
-  if (props.name === 'jev') result[fieldId('minConfidence')] = numberError(llmConfig.minConfidence, 0, 1, false)
-  if (props.name === 'imageGeneration' && llmConfig.apiType === 'openai' && !llmConfig.editPath?.trim()) result[fieldId('editPath')] = '请输入编辑路径'
-  if (llmConfig.baseUrl?.trim()) {
+  if (props.name === 'routerJev') result[id('minConfidence')] = numberError(cfg.minConfidence, 0, 1, false)
+  if (props.name === 'imageGeneration' && cfg.apiType === 'openai' && !cfg.editPath?.trim()) {
+    result[id('editPath')] = '请输入编辑路径'
+  }
+  if (cfg.baseUrl?.trim()) {
     try {
-      const url = new URL(llmConfig.baseUrl)
+      const url = new URL(cfg.baseUrl)
       if (!['http:', 'https:'].includes(url.protocol) || !url.hostname) throw new Error()
-    } catch { result[fieldId('baseUrl')] = '请输入有效的 HTTP 或 HTTPS 接口地址' }
+    } catch {
+      result[id('baseUrl')] = '请输入有效的 HTTP 或 HTTPS 接口地址'
+    }
   }
-  if (llmConfig.proxyEnabled) {
-    const address = llmConfig.proxyUrl?.trim()
+  if (cfg.proxyEnabled) {
+    const address = cfg.proxyUrl?.trim()
     if (!address) {
-      result[fieldId('proxyUrl')] = '请输入代理地址'
+      result[id('proxyUrl')] = '请输入代理地址'
     } else {
       try {
         const url = new URL(address)
         if (!/^http:\/\/(?:[\w.-]+|\[[0-9a-f:.]+\])(?::\d+)?\/?$/i.test(address) || url.port === '0') {
           throw new Error()
         }
-      } catch { result[fieldId('proxyUrl')] = '请输入有效的 HTTP 代理地址，如 http://proxy.example.com:8080' }
+      } catch {
+        result[id('proxyUrl')] = '请输入有效的 HTTP 代理地址，如 http://proxy.example.com:8080'
+      }
     }
   }
   return result
+}
+
+const allErrors = computed<Record<string, string>>(() => {
+  const combined: Record<string, string> = {}
+  models.value.forEach((cfg, idx) => {
+    for (const [key, msg] of Object.entries(validateSlot(cfg, idx))) {
+      if (msg) combined[key] = msg
+    }
+  })
+  return combined
 })
 
+const errors = computed<Record<string, string>>(() =>
+  Object.fromEntries(
+    Object.entries(allErrors.value).filter(([id, msg]) => Boolean(msg && (submitted.value || touched.value[id])))
+  )
+)
+
+const touchField = (id: string): void => {
+  touched.value[id] = true
+}
+
+const fieldAttrs = (id: string, hintId?: string) => {
+  const invalid = Boolean(errors.value[id])
+  const describedBy = [hintId, invalid ? `${id}-error` : ''].filter(Boolean).join(' ')
+  return {
+    id,
+    'aria-invalid': invalid ? true : undefined,
+    'aria-describedby': describedBy || undefined,
+    onBlur: () => touchField(id)
+  }
+}
+
+const validateForm = async (): Promise<boolean> => {
+  submitted.value = true
+  for (let idx = 0; idx < models.value.length; idx++) {
+    const slotErrors = Object.entries(validateSlot(models.value[idx], idx)).filter(([, msg]) => Boolean(msg))
+    if (slotErrors.length > 0) {
+      if (activeSlot.value !== idx) {
+        activeSlot.value = idx
+        await nextTick()
+      }
+      if (typeof document !== 'undefined') {
+        document.getElementById(slotErrors[0][0])?.focus?.()
+      }
+      return false
+    }
+  }
+  return true
+}
+
+const selectSlot = (index: number): void => {
+  if (index >= 0 && index < models.value.length) {
+    activeSlot.value = index
+    showApiKey.value = false
+  }
+}
+
+const addModelSlot = (): void => {
+  if (saving.value || models.value.length >= MAX_MODELS_PER_ROLE) return
+  models.value.push(createDefaultFallbackSlot(props.name))
+  activeSlot.value = models.value.length - 1
+  showApiKey.value = false
+}
+
+const removeModelSlot = (index: number = activeSlot.value): void => {
+  if (saving.value || models.value.length <= 1 || index < 0 || index >= models.value.length) return
+  models.value.splice(index, 1)
+  if (activeSlot.value >= models.value.length) {
+    activeSlot.value = models.value.length - 1
+  }
+  showApiKey.value = false
+}
+
+const moveModelSlot = (offset: -1 | 1): void => {
+  const current = activeSlot.value
+  const target = current + offset
+  if (saving.value || target < 0 || target >= models.value.length) return
+  const next = [...models.value]
+  ;[next[current], next[target]] = [next[target], next[current]]
+  models.value = next
+  activeSlot.value = target
+}
+
+const slotTitle = (index: number): string => index === 0 ? '#1 主模型' : `#${index + 1} 备用 ${index}`
+
+const slotBadgeText = (cfg: LLMConfig): string => {
+  if (props.name === 'asr') {
+    if (!cfg.apiKey?.trim()) return '未配置'
+    try {
+      return cfg.baseUrl?.trim() ? new URL(cfg.baseUrl.trim()).host : '已填密钥'
+    } catch {
+      return cfg.baseUrl?.trim() || '已填密钥'
+    }
+  }
+  return cfg.model?.trim() || '未配置'
+}
+
+const currentSlotStats = computed<ModelSlotStats>(() => {
+  const raw = props.roleStats?.[String(activeSlot.value)]
+  return raw ?? {
+    totalRequests: 0,
+    totalFailures: 0,
+    totalSuccessRate: 0,
+    last24hRequests: 0,
+    last24hFailures: 0,
+    last24hSuccessRate: 0,
+  }
+})
+
+const hasAnyRoleStats = computed<boolean>(() =>
+  Boolean(props.roleStats && Object.values(props.roleStats).some(item => item.totalRequests > 0))
+)
+
+const fmtCount = (n: number): string => n.toLocaleString()
+const fmtRate = (requests: number, rate: number): string => requests > 0 ? `${rate.toFixed(1)}%` : '—'
+
+const sanitizeSlotForSubmit = (item: LLMConfig): Partial<LLMConfig> => {
+  const copy: Partial<LLMConfig> = {...item}
+  delete copy.name
+  delete copy.enabled
+  if (props.name === 'asr') {
+    delete copy.model
+    delete copy.maxRetries
+  }
+  if (!isReplyModel.value) {
+    delete copy.promptCacheKeyEnabled
+    delete copy.sessionMarkerEnabled
+  }
+  if (!hasGenerationParameters.value) {
+    delete copy.maxTokens
+    delete copy.temperature
+    delete copy.topP
+    delete copy.reasoningEffort
+  }
+  if (props.name !== 'routerJev') {
+    delete copy.minConfidence
+  }
+  if (props.name !== 'imageGeneration') {
+    delete copy.apiType
+    delete copy.editPath
+  }
+  return copy
+}
+
 const saveLLMConfig = async (): Promise<void> => {
-  if (saving.value || !validateForm()) return
-  const snapshot = {...llmConfig}
+  if (saving.value || !(await validateForm())) return
+  const snapshotModels = models.value.map(item => ({...item}))
+  const snapshotEnabled = routerJevEnabled.value
   const name = props.name
   saving.value = true
   try {
-    const config: Partial<LLMConfig> = {...snapshot, name}
-    if (name === 'asr') {
-      delete config.model
-      delete config.maxRetries
+    const payload: Record<string, unknown> = {
+      name,
+      models: snapshotModels.map(sanitizeSlotForSubmit),
     }
-    if (!isReplyModel.value) {
-      delete config.promptCacheKeyEnabled
-      delete config.sessionMarkerEnabled
-    }
-    if (!hasGenerationParameters.value) {
-      delete config.maxTokens
-      delete config.temperature
-      delete config.topP
-      delete config.reasoningEffort
+    if (name === 'routerJev') {
+      payload.enabled = snapshotEnabled
     }
     const resp = await fetch('/admin/api/llm-config', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify(config)
+      body: JSON.stringify(payload)
     })
     const data: ApiResponse = await resp.json()
     if (resp.ok && data.success) {
       showToast?.('模型配置已保存')
-      savedConfig.value = JSON.stringify(snapshot)
-      emit('saved', name, snapshot)
+      savedState.value = serializeState(snapshotModels, snapshotEnabled)
+      emit('saved', name, snapshotModels, name === 'routerJev' ? snapshotEnabled : undefined)
     } else {
       showToast?.(data.error || '保存失败', true)
     }
@@ -129,37 +366,110 @@ const saveLLMConfig = async (): Promise<void> => {
   }
 }
 
+defineExpose({dirty, saving, models, activeSlot, activeConfig, routerJevEnabled, addModelSlot, removeModelSlot, moveModelSlot, selectSlot, saveLLMConfig})
 </script>
 
 <template>
   <form class="model-config" :class="{'range-hints-dismissed': rangeHintsDismissed}" novalidate
         @focusin="rangeHintsDismissed = false" @keydown.esc="rangeHintsDismissed = true" @submit.prevent="saveLLMConfig">
-    <section class="config-section">
-      <h2 class="section-title">接口与模型</h2>
-      <div v-if="name === 'jev'" class="form-group checkbox-field">
+    <section v-if="name === 'routerJev'" class="config-section">
+      <div class="form-group checkbox-field">
         <div class="checkbox-description">
-          <label :for="fieldId('enabled')" class="form-label">启用 Jev</label>
-          <p :id="fieldId('enabled') + '-hint'" class="setting-summary">关闭后由 Router LLM 判断，已填写的 API 密钥和接口配置会保留。</p>
+          <label :for="`model-${name}-enabled`" class="form-label">启用 Router Jev</label>
+          <p :id="`model-${name}-enabled-hint`" class="setting-summary">开启后群聊先按下方顺序请求 Router Jev；关闭后直接由 Router LLM 判断，已填写的配置会保留。</p>
         </div>
-        <input :id="fieldId('enabled')" v-model="llmConfig.enabled" type="checkbox" :disabled="saving" :aria-describedby="fieldId('enabled') + '-hint'">
+        <input :id="`model-${name}-enabled`" v-model="routerJevEnabled" type="checkbox" :disabled="saving" :aria-describedby="`model-${name}-enabled-hint`">
       </div>
+    </section>
+
+    <section class="config-section slot-chain-section" aria-label="模型优先级列表">
+      <div class="slot-chain-header">
+        <div>
+          <h2 class="section-title slot-section-title">优先级队列（共 {{ models.length }} 项）</h2>
+          <p class="setting-summary">前序模型重试耗尽或业务内容解析失败后，自动依次切换到下一项；未填写完整接口信息的项会自动跳过。</p>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm"
+                :disabled="saving || models.length >= MAX_MODELS_PER_ROLE" @click="addModelSlot">
+          + 添加备用模型
+        </button>
+      </div>
+      <div class="slot-pills" role="tablist" aria-label="候选模型切换">
+        <button v-for="(item, idx) in models" :key="idx" type="button" role="tab"
+                class="slot-pill" :class="{active: idx === activeSlot}"
+                :aria-selected="idx === activeSlot"
+                @click="selectSlot(idx)">
+          <span class="slot-pill-order">{{ slotTitle(idx) }}</span>
+          <code class="slot-pill-model">{{ slotBadgeText(item) }}</code>
+        </button>
+      </div>
+      <div v-if="models.length > 1" class="slot-order-actions">
+        <span class="setting-summary">当前编辑：{{ slotTitle(activeSlot) }}</span>
+        <div class="slot-action-buttons">
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="saving || activeSlot === 0" @click="moveModelSlot(-1)">上移</button>
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="saving || activeSlot >= models.length - 1" @click="moveModelSlot(1)">下移</button>
+          <button type="button" class="btn btn-danger btn-sm" :disabled="saving || models.length <= 1" @click="removeModelSlot(activeSlot)">删除此模型</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="config-section stats-section" aria-label="请求稳定性统计">
+      <div class="stats-header">
+        <div>
+          <h2 class="section-title slot-section-title">请求稳定性（{{ slotTitle(activeSlot) }} · 槽位 {{ name }}:{{ activeSlot }}）</h2>
+          <p class="setting-summary">按槽位序号统计每次实际发起的底层请求（含重试）；修改模型名称不清空记录，删除末尾槽位仅隐藏不删库。</p>
+        </div>
+        <div class="stats-actions">
+          <button type="button" class="btn btn-secondary btn-sm"
+                  :disabled="clearingStats || currentSlotStats.totalRequests === 0"
+                  @click="emit('clearStats', activeSlot)">
+            清空当前槽位
+          </button>
+          <button v-if="hasAnyRoleStats && models.length > 1" type="button" class="btn btn-secondary btn-sm"
+                  :disabled="clearingStats"
+                  @click="emit('clearStats', null)">
+            清空本角色全部
+          </button>
+        </div>
+      </div>
+      <div class="stats-grid">
+        <div class="stat-box">
+          <span class="stat-box-title">近 24 小时</span>
+          <div class="stat-metrics">
+            <span>请求 <strong>{{ fmtCount(currentSlotStats.last24hRequests) }}</strong></span>
+            <span>失败 <strong :class="{'has-failures': currentSlotStats.last24hFailures > 0}">{{ fmtCount(currentSlotStats.last24hFailures) }}</strong></span>
+            <span>成功率 <strong>{{ fmtRate(currentSlotStats.last24hRequests, currentSlotStats.last24hSuccessRate) }}</strong></span>
+          </div>
+        </div>
+        <div class="stat-box">
+          <span class="stat-box-title">累计总计</span>
+          <div class="stat-metrics">
+            <span>请求 <strong>{{ fmtCount(currentSlotStats.totalRequests) }}</strong></span>
+            <span>失败 <strong :class="{'has-failures': currentSlotStats.totalFailures > 0}">{{ fmtCount(currentSlotStats.totalFailures) }}</strong></span>
+            <span>成功率 <strong>{{ fmtRate(currentSlotStats.totalRequests, currentSlotStats.totalSuccessRate) }}</strong></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="config-section">
+      <h2 class="section-title">接口与模型（{{ slotTitle(activeSlot) }}）</h2>
       <div v-if="name === 'imageGeneration'" class="form-group">
         <label :for="fieldId('apiType')" class="form-label">接口类型</label>
-        <select v-bind="fieldAttrs(fieldId('apiType'))" :disabled="saving" v-model="llmConfig.apiType" class="form-input">
+        <select v-bind="fieldAttrs(fieldId('apiType'))" :disabled="saving" v-model="activeConfig.apiType" class="form-input">
           <option value="openai">OpenAI / CLIProxyAPI</option>
           <option value="openrouter">OpenRouter</option>
         </select>
         <FieldError :field="fieldId('apiType')" :message="errors[fieldId('apiType')]"/>
       </div>
-      <div v-if="name === 'imageGeneration' && llmConfig.apiType === 'openai'" class="form-group">
+      <div v-if="name === 'imageGeneration' && activeConfig.apiType === 'openai'" class="form-group">
         <label :for="fieldId('editPath')" class="form-label">编辑路径（Edit Path）</label>
-        <input v-bind="fieldAttrs(fieldId('editPath'))" :disabled="saving" v-model="llmConfig.editPath" class="form-input" placeholder="/images/edits" type="text">
+        <input v-bind="fieldAttrs(fieldId('editPath'))" :disabled="saving" v-model="activeConfig.editPath" class="form-input" placeholder="/images/edits" type="text">
         <FieldError :field="fieldId('editPath')" :message="errors[fieldId('editPath')]"/>
       </div>
       <div class="form-group">
         <label :for="fieldId('apiKey')" class="form-label">API 密钥</label>
         <div class="secret-input">
-          <input v-bind="fieldAttrs(fieldId('apiKey'))" :disabled="saving" v-model="llmConfig.apiKey" :type="showApiKey ? 'text' : 'password'" class="form-input" placeholder="sk-...">
+          <input v-bind="fieldAttrs(fieldId('apiKey'))" :disabled="saving" v-model="activeConfig.apiKey" :type="showApiKey ? 'text' : 'password'" class="form-input" placeholder="sk-...">
           <button class="secret-toggle" type="button" :aria-controls="fieldId('apiKey')" :aria-pressed="showApiKey"
                   :aria-label="showApiKey ? '隐藏 API 密钥' : '显示 API 密钥'" :title="showApiKey ? '隐藏 API 密钥' : '显示 API 密钥'"
                   @click="showApiKey = !showApiKey"><NavIcon :name="showApiKey ? 'eye-off' : 'eye'"/></button>
@@ -168,17 +478,17 @@ const saveLLMConfig = async (): Promise<void> => {
       </div>
       <div class="form-group">
         <label :for="fieldId('baseUrl')" class="form-label">接口地址（Base URL）</label>
-        <input v-bind="fieldAttrs(fieldId('baseUrl'))" :disabled="saving" v-model="llmConfig.baseUrl" class="form-input" :placeholder="name === 'asr' ? 'https://api.deepseek.com' : 'https://api.example.com'" type="text">
+        <input v-bind="fieldAttrs(fieldId('baseUrl'))" :disabled="saving" v-model="activeConfig.baseUrl" class="form-input" :placeholder="name === 'asr' ? 'https://api.deepseek.com' : 'https://api.example.com'" type="text">
         <FieldError :field="fieldId('baseUrl')" :message="errors[fieldId('baseUrl')]"/>
       </div>
       <div class="form-group">
         <label :for="fieldId('path')" class="form-label">{{ name === 'imageGeneration' ? '生成路径（Path）' : '请求路径（Path）' }}</label>
-        <input v-bind="fieldAttrs(fieldId('path'))" :disabled="saving" v-model="llmConfig.path" class="form-input" :placeholder="name === 'asr' ? '/v1/tools/asr' : '/v1/chat/completions'" type="text">
+        <input v-bind="fieldAttrs(fieldId('path'))" :disabled="saving" v-model="activeConfig.path" class="form-input" :placeholder="name === 'asr' ? '/v1/tools/asr' : '/v1/chat/completions'" type="text">
         <FieldError :field="fieldId('path')" :message="errors[fieldId('path')]"/>
       </div>
       <div v-if="name !== 'asr'" class="form-group">
         <label :for="fieldId('model')" class="form-label">模型名称</label>
-        <input v-bind="fieldAttrs(fieldId('model'))" :disabled="saving" v-model="llmConfig.model" class="form-input" placeholder="gpt-4" type="text">
+        <input v-bind="fieldAttrs(fieldId('model'))" :disabled="saving" v-model="activeConfig.model" class="form-input" placeholder="gpt-4" type="text">
         <FieldError :field="fieldId('model')" :message="errors[fieldId('model')]"/>
       </div>
       <div class="form-group checkbox-field">
@@ -186,11 +496,11 @@ const saveLLMConfig = async (): Promise<void> => {
           <label :for="fieldId('proxyEnabled')" class="form-label">启用出站代理</label>
           <p :id="fieldId('proxyEnabled') + '-hint'" class="setting-summary">关闭时直连，已填写的地址会保留。</p>
         </div>
-        <input :id="fieldId('proxyEnabled')" v-model="llmConfig.proxyEnabled" type="checkbox" :disabled="saving" :aria-describedby="fieldId('proxyEnabled') + '-hint'">
+        <input :id="fieldId('proxyEnabled')" v-model="activeConfig.proxyEnabled" type="checkbox" :disabled="saving" :aria-describedby="fieldId('proxyEnabled') + '-hint'">
       </div>
-      <div v-if="llmConfig.proxyEnabled" class="form-group">
+      <div v-if="activeConfig.proxyEnabled" class="form-group">
         <label :for="fieldId('proxyUrl')" class="form-label">代理地址</label>
-        <input v-bind="fieldAttrs(fieldId('proxyUrl'), fieldId('proxyUrl') + '-hint')" v-model="llmConfig.proxyUrl" :disabled="saving" class="form-input" placeholder="http://proxy.example.com:8080" type="text" required>
+        <input v-bind="fieldAttrs(fieldId('proxyUrl'), fieldId('proxyUrl') + '-hint')" v-model="activeConfig.proxyUrl" :disabled="saving" class="form-input" placeholder="http://proxy.example.com:8080" type="text" required>
         <p :id="fieldId('proxyUrl') + '-hint'" class="form-hint">使用无需认证的 HTTP 代理。访问 HTTPS 接口时，代理须支持 CONNECT。</p>
         <FieldError :field="fieldId('proxyUrl')" :message="errors[fieldId('proxyUrl')]"/>
       </div>
@@ -200,21 +510,23 @@ const saveLLMConfig = async (): Promise<void> => {
           <FieldHelp :id="fieldId(field.key + '-details')" :label="field.label">{{ field.help }}</FieldHelp>
         </div>
         <label v-else :for="fieldId(field.key)" class="form-label">{{ field.label }}</label>
-        <input v-bind="fieldAttrs(fieldId(field.key), fieldId(field.key) + '-hint')" :disabled="saving" v-model.number="llmConfig[field.key]" class="form-input" type="number" :min="field.minimum" :max="field.maximum" :step="field.step">
+        <input v-bind="fieldAttrs(fieldId(field.key), fieldId(field.key) + '-hint')" :disabled="saving" v-model.number="activeConfig[field.key]" class="form-input" type="number" :min="field.minimum" :max="field.maximum" :step="field.step">
         <p :id="fieldId(field.key) + '-hint'" class="form-hint range-hint">{{ field.hint }}</p>
         <FieldError :field="fieldId(field.key)" :message="errors[fieldId(field.key)]"/>
       </div>
-      <p v-if="name === 'imageGeneration'" class="important-note">生图超时不代表服务端未完成，开启重试可能重复生成并计费，默认不重试。</p>
+      <p v-if="name === 'imageGeneration'" class="important-note">生图超时不代表服务端未完成，开启重试或自动切换到备用模型可能重复生成并计费，默认不重试。</p>
+      <p v-if="name === 'embedding'" class="important-note">配置多个向量化节点时，请确保主备节点使用相同向量模型（一致的向量空间与维度），否则新旧长期记忆无法互相检索。</p>
     </section>
+
     <section v-if="hasParameters" class="config-section">
-      <h2 class="section-title">{{ name === 'jev' ? '决策参数' : '生成参数' }}</h2>
+      <h2 class="section-title">{{ name === 'routerJev' ? '决策参数' : '生成参数' }}</h2>
       <div v-for="field in parameterFields" :key="field.key" class="form-group numeric-field">
         <div v-if="field.help" class="field-label">
           <label :for="fieldId(field.key)" class="form-label">{{ field.label }}</label>
           <FieldHelp :id="fieldId(field.key + '-details')" :label="field.label">{{ field.help }}</FieldHelp>
         </div>
         <label v-else :for="fieldId(field.key)" class="form-label">{{ field.label }}</label>
-        <input v-bind="fieldAttrs(fieldId(field.key), fieldId(field.key) + '-hint')" :disabled="saving" v-model.number="llmConfig[field.key]" class="form-input" type="number" :min="field.minimum" :max="field.maximum" :step="field.step">
+        <input v-bind="fieldAttrs(fieldId(field.key), fieldId(field.key) + '-hint')" :disabled="saving" v-model.number="activeConfig[field.key]" class="form-input" type="number" :min="field.minimum" :max="field.maximum" :step="field.step">
         <p :id="fieldId(field.key) + '-hint'" class="form-hint range-hint">{{ field.hint }}</p>
         <FieldError :field="fieldId(field.key)" :message="errors[fieldId(field.key)]"/>
       </div>
@@ -226,7 +538,7 @@ const saveLLMConfig = async (): Promise<void> => {
           </div>
           <p :id="fieldId('promptCacheKeyEnabled') + '-hint'" class="setting-summary">需接口支持，是否命中缓存由服务端决定。</p>
         </div>
-        <input :id="fieldId('promptCacheKeyEnabled')" v-model="llmConfig.promptCacheKeyEnabled" type="checkbox" :disabled="saving" :aria-describedby="fieldId('promptCacheKeyEnabled') + '-hint'">
+        <input :id="fieldId('promptCacheKeyEnabled')" v-model="activeConfig.promptCacheKeyEnabled" type="checkbox" :disabled="saving" :aria-describedby="fieldId('promptCacheKeyEnabled') + '-hint'">
       </div>
       <div v-if="isReplyModel" class="form-group checkbox-field">
         <div class="checkbox-description">
@@ -236,14 +548,14 @@ const saveLLMConfig = async (): Promise<void> => {
           </div>
           <p :id="fieldId('sessionMarkerEnabled') + '-hint'" class="setting-summary">适用于按首条用户消息识别会话的接口。</p>
         </div>
-        <input :id="fieldId('sessionMarkerEnabled')" v-model="llmConfig.sessionMarkerEnabled" type="checkbox" :disabled="saving" :aria-describedby="fieldId('sessionMarkerEnabled') + '-hint'">
+        <input :id="fieldId('sessionMarkerEnabled')" v-model="activeConfig.sessionMarkerEnabled" type="checkbox" :disabled="saving" :aria-describedby="fieldId('sessionMarkerEnabled') + '-hint'">
       </div>
       <div v-if="hasGenerationParameters" class="form-group">
         <div class="field-label">
           <label :for="fieldId('reasoningEffort')" class="form-label">思考强度（Reasoning Effort）</label>
           <FieldHelp :id="fieldId('reasoningEffort') + '-hint'" label="思考强度">各模型支持的选项不同，部分模型不支持关闭思考；不发送则使用服务端默认值。</FieldHelp>
         </div>
-        <select v-bind="fieldAttrs(fieldId('reasoningEffort'), fieldId('reasoningEffort') + '-hint')" :disabled="saving" v-model="llmConfig.reasoningEffort" class="form-input">
+        <select v-bind="fieldAttrs(fieldId('reasoningEffort'), fieldId('reasoningEffort') + '-hint')" :disabled="saving" v-model="activeConfig.reasoningEffort" class="form-input">
           <option value="">不发送（默认）</option>
           <option value="none">关闭思考 (none)</option>
           <option value="minimal">极低强度 (minimal)</option>
@@ -256,6 +568,7 @@ const saveLLMConfig = async (): Promise<void> => {
         <FieldError :field="fieldId('reasoningEffort')" :message="errors[fieldId('reasoningEffort')]"/>
       </div>
     </section>
+
     <div class="save-actions">
       <button :disabled="saving" class="btn btn-primary" type="submit">{{ saving ? '保存中...' : '保存配置' }}</button>
       <p class="save-hint" :class="{'has-changes': dirty}" role="status">{{ dirty ? '有未保存的修改' : '修改后需保存' }}</p>
@@ -267,6 +580,128 @@ const saveLLMConfig = async (): Promise<void> => {
 .model-config { display: grid; gap: 16px; max-width: 1120px; margin-bottom: 24px; }
 .config-section { min-width: 0; padding: 20px 24px; background: var(--card-bg); border-radius: var(--radius-md); }
 .section-title { margin-bottom: 12px; font-size: 16px; font-weight: 600; color: var(--text-secondary); }
+.slot-section-title { margin-bottom: 4px; }
+
+.slot-chain-header,
+.stats-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+}
+
+.slot-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.slot-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  max-width: 100%;
+  padding: 6px 12px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--input-bg) 75%, var(--card-bg));
+  color: var(--text-primary);
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.slot-pill.active {
+  border-color: var(--primary);
+  background: var(--primary-softer);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.slot-pill:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.slot-pill-order {
+  white-space: nowrap;
+}
+
+.slot-pill-model {
+  max-width: 200px;
+  padding: 0;
+  background: transparent;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.slot-pill.active .slot-pill-model {
+  color: inherit;
+}
+
+.slot-order-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 35%, transparent);
+}
+
+.slot-action-buttons,
+.stats-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.stats-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.stat-box {
+  padding: 12px 16px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--input-bg) 60%, var(--card-bg));
+}
+
+.stat-box-title {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-bottom: 6px;
+}
+
+.stat-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.stat-metrics strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.stat-metrics strong.has-failures {
+  color: var(--danger);
+}
+
 .config-section .form-group {
   position: relative;
   display: grid;
@@ -308,14 +743,16 @@ const saveLLMConfig = async (): Promise<void> => {
 .checkbox-field > input { flex-shrink: 0; }
 .setting-summary, .save-hint, .important-note { margin: 0; font-size: 12px; color: var(--text-secondary); }
 .setting-summary { margin-top: 4px; }
-.important-note { color: var(--warning); }
+.important-note { margin-top: 8px; color: var(--warning); }
 .save-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
 .save-hint.has-changes { color: var(--warning); font-weight: 500; }
 @media (max-width: 600px) {
+  .stats-grid { grid-template-columns: minmax(0, 1fr); }
   .config-section .form-group { grid-template-columns: minmax(0, 1fr); }
   .config-section .numeric-field { grid-template-columns: minmax(0, 1fr) minmax(0, 120px); }
   .range-hint { display: none; }
   .model-config:not(.range-hints-dismissed) .numeric-field > .form-input:focus ~ .range-hint { display: block; grid-column: 1 / -1; }
   .form-group :deep(.form-error) { grid-column: 1 / -1; }
+  .slot-pill { min-height: 44px; }
 }
 </style>
