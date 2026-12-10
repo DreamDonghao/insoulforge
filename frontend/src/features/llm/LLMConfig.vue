@@ -35,8 +35,8 @@ const routerChannels: {key: 'routerLlm' | 'routerJev', label: string}[] = [
 ]
 
 const roleUsages: Record<LLMRoleName, string> = {
-  routerLlm: 'Router 的通用大模型决策通道。私聊直接使用；群聊在未启用 Router Jev、Jev 未采纳或 Jev 全部请求失败时使用。',
-  routerJev: 'Router 的群聊快速决策通道（可选）。启用后群聊优先请求 Router Jev；返回不明确、置信度不足或全部请求失败时交由 Router LLM 判断。',
+  routerLlm: 'Router 的通用大模型决策通道。私聊直接使用；群聊在未启用 Router Jev、Jev 未采纳或请求失败时使用。',
+  routerJev: 'Router 的群聊快速决策通道（可选）。启用后群聊优先请求 Router Jev；结果不明确、置信度不足或请求失败时交由 Router LLM 判断。',
   executor: '用途：对话回复生成与工具调用循环。单轮请求失败时按列表顺序尝试下一模型，下一轮仍从首项开始。',
   executorThinking: '用途：深度思考工具（deep_think）的推理求解阶段，最终回复仍由 Executor 组织。',
   image: '用途：入站图片/动图识别描述及原图问答。',
@@ -156,7 +156,7 @@ const clearRoleStats = async (slotIndex: number | null): Promise<void> => {
     const resp = await fetch(`/admin/api/llm-request-stats?${params.toString()}`, {method: 'DELETE'})
     const data: ApiResponse = await resp.json()
     if (resp.ok && data.success) {
-      showToast?.(slotIndex === null ? '已清空当前角色全部请求统计' : `已清空槽位 #${slotIndex + 1} 请求统计`)
+      showToast?.(slotIndex === null ? '已清空全部请求统计' : `已清空模型${slotIndex + 1}请求统计`)
       await refreshStats()
     } else {
       showToast?.(data.error || '清空请求统计失败', true)
@@ -173,20 +173,16 @@ const clearRoleStats = async (slotIndex: number | null): Promise<void> => {
   <div>
     <div class="page-header">
       <h1 class="page-title">模型配置</h1>
-      <p class="page-subtitle">配置各功能使用的优先级模型队列、请求参数及查看稳定性统计</p>
+      <p class="page-subtitle">配置各功能的模型队列与请求参数</p>
     </div>
 
     <RequestError :message="loadError" :busy="loading" @retry="loadConfigs"/>
     <p v-if="loading" role="status">加载中…</p>
     <SlidingTabs v-if="!loadError && !loading" :model-value="selectedCategory" @update:model-value="selectCategory" :items="modelTabs" label="模型功能" id-prefix="model-config">
       <template #panel>
-        <div :key="selectedCategory" class="model-panel" :class="{'has-router-selector': selectedCategory === 'router'}">
-          <header v-if="selectedCategory === 'router'" class="model-panel-header">
-            <div>
-              <h2>回复决策（Router）</h2>
-              <p class="form-hint">{{ roleUsages[activeRole] }}</p>
-            </div>
-            <fieldset class="router-channel-group" :disabled="modelForm?.saving">
+        <div :key="selectedCategory" class="model-panel">
+          <div class="role-toolbar">
+            <fieldset v-if="selectedCategory === 'router'" class="router-channel-group" :disabled="modelForm?.saving">
               <legend class="sr-only">Router 决策通道</legend>
               <label v-for="channel in routerChannels" :key="channel.key"
                      class="channel-option" :class="{checked: selectedRouterChannel === channel.key}">
@@ -196,8 +192,8 @@ const clearRoleStats = async (slotIndex: number | null): Promise<void> => {
                 <span>{{ channel.label }}</span>
               </label>
             </fieldset>
-          </header>
-          <p v-else class="form-hint role-hint">{{ roleUsages[activeRole] }}</p>
+            <p class="form-hint role-hint">{{ roleUsages[activeRole] }}</p>
+          </div>
           <LLMModelForm v-if="llmConfigs[activeRole]" :key="activeRole" ref="modelForm"
                         :name="activeRole" :initial-models="llmConfigs[activeRole]"
                         :initial-enabled="routerJevEnabled"
@@ -216,45 +212,30 @@ const clearRoleStats = async (slotIndex: number | null): Promise<void> => {
   animation: model-panel-enter 160ms ease-out;
 }
 
-.role-hint {
-  margin: 0 0 12px;
-}
-
-.model-panel-header {
+.role-toolbar {
   display: flex;
-  align-items: start;
-  justify-content: space-between;
+  align-items: center;
   flex-wrap: wrap;
-  gap: 12px 24px;
+  gap: 8px 16px;
   max-width: 1120px;
-  padding: 20px 24px;
-  background: var(--card-bg);
-  border-radius: var(--radius-md) var(--radius-md) 0 0;
-  border-bottom: 1px solid var(--border);
+  margin-bottom: 12px;
 }
 
-.model-panel-header > div {
-  flex: 1 1 280px;
-}
-
-.model-panel-header h2 {
-  margin: 0 0 4px;
-  font-size: 16px;
-}
-
-.model-panel-header .form-hint {
+.role-hint {
   margin: 0;
+  flex: 1 1 280px;
 }
 
 .router-channel-group {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  flex-shrink: 0;
+  gap: 4px;
   margin: 0;
-  padding: 4px;
+  padding: 3px;
   border: 1px solid var(--control-border);
   border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--input-bg) 75%, var(--card-bg));
+  background: var(--card-bg);
 }
 
 .sr-only {
@@ -297,11 +278,6 @@ const clearRoleStats = async (slotIndex: number | null): Promise<void> => {
 .channel-option:focus-within {
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
-}
-
-.has-router-selector :deep(.config-section:first-child) {
-  border-start-start-radius: 0;
-  border-start-end-radius: 0;
 }
 
 @media (max-width: 760px) {

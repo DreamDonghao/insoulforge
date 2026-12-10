@@ -136,7 +136,7 @@ const generationFields: NumericModelField[] = [
   {key: 'topP', label: '采样范围（Top P）', hint: '0～1，允许小数。', help: '', minimum: 0, maximum: 1, step: 'any'},
 ]
 const decisionFields: NumericModelField[] = [
-  {key: 'minConfidence', label: '最低置信度', hint: '0～1，允许小数。', help: '低于此值时不采纳该节点结果，直接交由 Router LLM 判断，默认 0.60', minimum: 0, maximum: 1, step: 'any'},
+  {key: 'minConfidence', label: '最低置信度', hint: '0～1，允许小数。', help: '低于此值时不采纳该节点结果，直接交由 Router LLM 判断，默认 0.60。', minimum: 0, maximum: 1, step: 'any'},
 ]
 const parameterFields = computed(() => hasGenerationParameters.value ? generationFields : props.name === 'routerJev' ? decisionFields : [])
 
@@ -271,7 +271,7 @@ const moveModelSlot = (offset: -1 | 1): void => {
   activeSlot.value = target
 }
 
-const slotTitle = (index: number): string => index === 0 ? '#1 主模型' : `#${index + 1} 备用 ${index}`
+const slotTitle = (index: number): string => `模型${index + 1}`
 
 const slotBadgeText = (cfg: LLMConfig): string => {
   if (props.name === 'asr') {
@@ -383,76 +383,39 @@ defineExpose({dirty, saving, models, activeSlot, activeConfig, routerJevEnabled,
     </section>
 
     <section class="config-section slot-chain-section" aria-label="模型优先级列表">
-      <div class="slot-chain-header">
-        <div>
-          <h2 class="section-title slot-section-title">优先级队列（共 {{ models.length }} 项）</h2>
-          <p class="setting-summary">前序模型重试耗尽或业务内容解析失败后，自动依次切换到下一项；未填写完整接口信息的项会自动跳过。</p>
+      <div class="slot-bar">
+        <div class="slot-bar-label">
+          <h2 class="section-title slot-bar-title">优先级队列</h2>
+          <FieldHelp :id="`model-${name}-queue-help`" label="优先级队列">
+            前序模型重试耗尽或业务内容解析失败后，自动依次切换到下一项；未填写完整接口信息的项会自动跳过。
+          </FieldHelp>
         </div>
-        <button type="button" class="btn btn-secondary btn-sm"
-                :disabled="saving || models.length >= MAX_MODELS_PER_ROLE" @click="addModelSlot">
-          + 添加备用模型
-        </button>
-      </div>
-      <div class="slot-pills" role="tablist" aria-label="候选模型切换">
-        <button v-for="(item, idx) in models" :key="idx" type="button" role="tab"
-                class="slot-pill" :class="{active: idx === activeSlot}"
-                :aria-selected="idx === activeSlot"
-                @click="selectSlot(idx)">
-          <span class="slot-pill-order">{{ slotTitle(idx) }}</span>
-          <code class="slot-pill-model">{{ slotBadgeText(item) }}</code>
-        </button>
-      </div>
-      <div v-if="models.length > 1" class="slot-order-actions">
-        <span class="setting-summary">当前编辑：{{ slotTitle(activeSlot) }}</span>
-        <div class="slot-action-buttons">
+        <div class="slot-pills" role="tablist" aria-label="候选模型切换">
+          <button v-for="(item, idx) in models" :key="idx" type="button" role="tab"
+                  class="slot-pill" :class="{active: idx === activeSlot}"
+                  :aria-selected="idx === activeSlot"
+                  @click="selectSlot(idx)">
+            <span class="slot-pill-order">{{ slotTitle(idx) }}</span>
+            <code class="slot-pill-model">{{ slotBadgeText(item) }}</code>
+          </button>
+          <button type="button" class="slot-add-btn"
+                  :disabled="saving || models.length >= MAX_MODELS_PER_ROLE" @click="addModelSlot">
+            + 添加模型
+          </button>
+        </div>
+        <div v-if="models.length > 1" class="slot-action-buttons">
           <button type="button" class="btn btn-secondary btn-sm" :disabled="saving || activeSlot === 0" @click="moveModelSlot(-1)">上移</button>
           <button type="button" class="btn btn-secondary btn-sm" :disabled="saving || activeSlot >= models.length - 1" @click="moveModelSlot(1)">下移</button>
-          <button type="button" class="btn btn-danger btn-sm" :disabled="saving || models.length <= 1" @click="removeModelSlot(activeSlot)">删除此模型</button>
-        </div>
-      </div>
-    </section>
-
-    <section class="config-section stats-section" aria-label="请求稳定性统计">
-      <div class="stats-header">
-        <div>
-          <h2 class="section-title slot-section-title">请求稳定性（{{ slotTitle(activeSlot) }} · 槽位 {{ name }}:{{ activeSlot }}）</h2>
-          <p class="setting-summary">按槽位序号统计每次实际发起的底层请求（含重试）；修改模型名称不清空记录，删除末尾槽位仅隐藏不删库。</p>
-        </div>
-        <div class="stats-actions">
-          <button type="button" class="btn btn-secondary btn-sm"
-                  :disabled="clearingStats || currentSlotStats.totalRequests === 0"
-                  @click="emit('clearStats', activeSlot)">
-            清空当前槽位
-          </button>
-          <button v-if="hasAnyRoleStats && models.length > 1" type="button" class="btn btn-secondary btn-sm"
-                  :disabled="clearingStats"
-                  @click="emit('clearStats', null)">
-            清空本角色全部
-          </button>
-        </div>
-      </div>
-      <div class="stats-grid">
-        <div class="stat-box">
-          <span class="stat-box-title">近 24 小时</span>
-          <div class="stat-metrics">
-            <span>请求 <strong>{{ fmtCount(currentSlotStats.last24hRequests) }}</strong></span>
-            <span>失败 <strong :class="{'has-failures': currentSlotStats.last24hFailures > 0}">{{ fmtCount(currentSlotStats.last24hFailures) }}</strong></span>
-            <span>成功率 <strong>{{ fmtRate(currentSlotStats.last24hRequests, currentSlotStats.last24hSuccessRate) }}</strong></span>
-          </div>
-        </div>
-        <div class="stat-box">
-          <span class="stat-box-title">累计总计</span>
-          <div class="stat-metrics">
-            <span>请求 <strong>{{ fmtCount(currentSlotStats.totalRequests) }}</strong></span>
-            <span>失败 <strong :class="{'has-failures': currentSlotStats.totalFailures > 0}">{{ fmtCount(currentSlotStats.totalFailures) }}</strong></span>
-            <span>成功率 <strong>{{ fmtRate(currentSlotStats.totalRequests, currentSlotStats.totalSuccessRate) }}</strong></span>
-          </div>
+          <button type="button" class="btn btn-danger btn-sm" :disabled="saving || models.length <= 1" @click="removeModelSlot(activeSlot)">删除</button>
         </div>
       </div>
     </section>
 
     <section class="config-section">
-      <h2 class="section-title">接口与模型（{{ slotTitle(activeSlot) }}）</h2>
+      <div class="section-header">
+        <h2 class="section-title">接口与模型</h2>
+        <span v-if="models.length > 1" class="slot-context-tag">{{ slotTitle(activeSlot) }}</span>
+      </div>
       <div v-if="name === 'imageGeneration'" class="form-group">
         <label :for="fieldId('apiType')" class="form-label">接口类型</label>
         <select v-bind="fieldAttrs(fieldId('apiType'))" :disabled="saving" v-model="activeConfig.apiType" class="form-input">
@@ -573,29 +536,97 @@ defineExpose({dirty, saving, models, activeSlot, activeConfig, routerJevEnabled,
       <button :disabled="saving" class="btn btn-primary" type="submit">{{ saving ? '保存中...' : '保存配置' }}</button>
       <p class="save-hint" :class="{'has-changes': dirty}" role="status">{{ dirty ? '有未保存的修改' : '修改后需保存' }}</p>
     </div>
+
+    <section class="config-section stats-section" aria-label="请求稳定性统计" :data-slot="`${name}:${activeSlot}`">
+      <div class="stats-row">
+        <div class="stats-heading">
+          <h2 class="section-title stats-title">请求稳定性</h2>
+          <span v-if="models.length > 1" class="slot-context-tag">{{ slotTitle(activeSlot) }}</span>
+          <FieldHelp :id="`model-${name}-${activeSlot}-stats-help`" label="请求稳定性">
+            按队列顺位统计每次实际发起的请求（含重试）；修改模型名称不会清空记录，删除末尾模型后历史记录仍保留。
+          </FieldHelp>
+        </div>
+        <div class="stats-inline">
+          <div class="stat-group">
+            <span class="stat-group-label">近 24 小时</span>
+            <span class="stat-item">请求 <strong>{{ fmtCount(currentSlotStats.last24hRequests) }}</strong></span>
+            <span class="stat-item">失败 <strong :class="{'has-failures': currentSlotStats.last24hFailures > 0}">{{ fmtCount(currentSlotStats.last24hFailures) }}</strong></span>
+            <span class="stat-item">成功率 <strong>{{ fmtRate(currentSlotStats.last24hRequests, currentSlotStats.last24hSuccessRate) }}</strong></span>
+          </div>
+          <div class="stat-group">
+            <span class="stat-group-label">累计</span>
+            <span class="stat-item">请求 <strong>{{ fmtCount(currentSlotStats.totalRequests) }}</strong></span>
+            <span class="stat-item">失败 <strong :class="{'has-failures': currentSlotStats.totalFailures > 0}">{{ fmtCount(currentSlotStats.totalFailures) }}</strong></span>
+            <span class="stat-item">成功率 <strong>{{ fmtRate(currentSlotStats.totalRequests, currentSlotStats.totalSuccessRate) }}</strong></span>
+          </div>
+        </div>
+        <div class="stats-actions">
+          <button type="button" class="btn btn-secondary btn-sm"
+                  :disabled="clearingStats || currentSlotStats.totalRequests === 0"
+                  @click="emit('clearStats', activeSlot)">
+            {{ models.length > 1 ? '清空当前统计' : '清空统计' }}
+          </button>
+          <button v-if="hasAnyRoleStats && models.length > 1" type="button" class="btn btn-secondary btn-sm"
+                  :disabled="clearingStats"
+                  @click="emit('clearStats', null)">
+            清空全部统计
+          </button>
+        </div>
+      </div>
+    </section>
   </form>
 </template>
 
 <style scoped>
 .model-config { display: grid; gap: 16px; max-width: 1120px; margin-bottom: 24px; }
 .config-section { min-width: 0; padding: 20px 24px; background: var(--card-bg); border-radius: var(--radius-md); }
-.section-title { margin-bottom: 12px; font-size: 16px; font-weight: 600; color: var(--text-secondary); }
-.slot-section-title { margin-bottom: 4px; }
+.section-title { margin: 0 0 12px; font-size: 16px; font-weight: 600; color: var(--text-secondary); }
+.section-header { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.section-header .section-title { margin: 0; }
+.slot-context-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--primary-softer);
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
 
-.slot-chain-header,
-.stats-header {
+.slot-chain-section,
+.stats-section {
+  padding: 14px 24px;
+}
+
+.slot-bar {
+  position: relative;
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
+  align-items: center;
   flex-wrap: wrap;
-  gap: 12px 16px;
+  gap: 10px 16px;
+}
+
+.slot-bar-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.slot-bar-title {
+  margin: 0;
+  font-size: 14px;
 }
 
 .slot-pills {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 14px;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .slot-pill {
@@ -620,7 +651,8 @@ defineExpose({dirty, saving, models, activeSlot, activeConfig, routerJevEnabled,
   font-weight: 600;
 }
 
-.slot-pill:focus-visible {
+.slot-pill:focus-visible,
+.slot-add-btn:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
@@ -644,15 +676,29 @@ defineExpose({dirty, saving, models, activeSlot, activeConfig, routerJevEnabled,
   color: inherit;
 }
 
-.slot-order-actions {
-  display: flex;
+.slot-add-btn {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 16px;
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid color-mix(in srgb, var(--border) 35%, transparent);
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px dashed var(--control-border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.slot-add-btn:hover:not(:disabled) {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: var(--primary-softer);
+}
+
+.slot-add-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .slot-action-buttons,
@@ -661,44 +707,66 @@ defineExpose({dirty, saving, models, activeSlot, activeConfig, routerJevEnabled,
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+  flex-shrink: 0;
 }
 
-.stats-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-  margin-top: 14px;
-}
-
-.stat-box {
-  padding: 12px 16px;
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--input-bg) 60%, var(--card-bg));
-}
-
-.stat-box-title {
-  display: block;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  margin-bottom: 6px;
-}
-
-.stat-metrics {
+.stats-row {
+  position: relative;
   display: flex;
+  align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px 20px;
+  gap: 12px 20px;
+}
+
+.stats-row :deep(.help-details) {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
+.stats-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.stats-title {
+  margin: 0;
+  font-size: 14px;
+}
+
+.stats-inline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.stat-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
   font-size: 13px;
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
 
-.stat-metrics strong {
+.stat-group-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.stat-item strong {
   color: var(--text-primary);
   font-weight: 600;
 }
 
-.stat-metrics strong.has-failures {
+.stat-item strong.has-failures {
   color: var(--danger);
 }
 
@@ -747,12 +815,11 @@ defineExpose({dirty, saving, models, activeSlot, activeConfig, routerJevEnabled,
 .save-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
 .save-hint.has-changes { color: var(--warning); font-weight: 500; }
 @media (max-width: 600px) {
-  .stats-grid { grid-template-columns: minmax(0, 1fr); }
   .config-section .form-group { grid-template-columns: minmax(0, 1fr); }
   .config-section .numeric-field { grid-template-columns: minmax(0, 1fr) minmax(0, 120px); }
   .range-hint { display: none; }
   .model-config:not(.range-hints-dismissed) .numeric-field > .form-input:focus ~ .range-hint { display: block; grid-column: 1 / -1; }
   .form-group :deep(.form-error) { grid-column: 1 / -1; }
-  .slot-pill { min-height: 44px; }
+  .slot-pill, .slot-add-btn { min-height: 44px; }
 }
 </style>
