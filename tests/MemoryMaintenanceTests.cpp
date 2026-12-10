@@ -2,6 +2,7 @@
 /// @brief 本地模型接口验证联合提取、旧记忆整理和事务提交边界。
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -1329,16 +1330,37 @@ auto main() -> int {
           for (const auto &[key, value]: context.items()) {
               keys.push_back(key);
           }
-          const bool isPrivate = context["current_session"]["type"] == "private";
-          std::vector<std::string> expected = {"current_session", "session_memory", "conversation_summaries",
-            "earlier_messages", "person_memories", "shared_conversations", "recent_messages", "new_messages",
-            "sent_messages"};
+          const auto &session = context.at("current_session");
+          const bool isPrivate = session["type"] == "private";
+          const auto &currentDate = context.at("current_date");
+          const auto now = std::chrono::system_clock::now();
+          const auto matchesLocalDate = [&currentDate](const std::chrono::system_clock::time_point time) {
+              const auto local = localTime(std::chrono::system_clock::to_time_t(time));
+              constexpr auto weekdays =
+                std::array{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"};
+              return currentDate.at("date") ==
+                       std::format("{:04}-{:02}-{:02}", local.tm_year + 1900, local.tm_mon + 1, local.tm_mday) &&
+                     currentDate.at("weekday") == weekdays[local.tm_wday];
+          };
+          bool validDate =
+            !currentDate.contains("time") && (matchesLocalDate(now) || matchesLocalDate(now - std::chrono::minutes{1}));
+          const auto &lunar = currentDate.at("lunar");
+          validDate = validDate && lunar.at("year").is_number_integer() && lunar.at("month").is_number_integer() &&
+                      lunar.at("day").is_number_integer() && lunar.at("is_leap_month").is_boolean() &&
+                      !lunar.contains("hour_ganzhi") && !lunar.contains("double_hour");
+          for (const auto key: {"zodiac", "year_ganzhi", "month_ganzhi", "day_ganzhi", "moon_phase"}) {
+              validDate = validDate && !lunar.at(key).get<std::string>().empty();
+          }
+          std::vector<std::string> expected = {"current_session", "current_date", "session_memory",
+            "conversation_summaries", "earlier_messages", "person_memories", "shared_conversations", "recent_messages",
+            "new_messages", "sent_messages"};
           if (!isPrivate) {
               expected.push_back("response_requirements");
           }
           expected.push_back("execution_state");
           const auto state = context;
-          bool valid = validStickers && keys == expected && messages[0]["role"] == "system" &&
+          bool valid = validStickers && validDate && !session.contains("current_date") && keys == expected &&
+                       messages[0]["role"] == "system" &&
                        state["execution_state"]["current_round"] == (isPrivate ? executorRequests : 1) &&
                        context["person_memories"].size() == 1 && context["person_memories"][0]["user_id"] == "11" &&
                        context["person_memories"][0]["pending_entries"].size() == 3 &&

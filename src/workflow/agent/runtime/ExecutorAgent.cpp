@@ -1,12 +1,15 @@
 /// @file ExecutorAgent.cpp
 /// @brief Executor Agent - 实现
 
+#include <array>
+#include <chrono>
 #include <format>
 #include <map>
 #include <memory>
+#include <regex>
 #include <stdexcept>
 
-#include <regex>
+#include <ChineseLunarCalendar.hpp>
 
 #include <infrastructure/CommonUtil.hpp>
 #include <infrastructure/NumericTypes.hpp>
@@ -142,11 +145,47 @@ namespace insoulforge::ExecutorAgent {
             return context;
         }
 
+        [[nodiscard]] auto buildCurrentDate() -> json {
+            using namespace std::chrono;
+            const auto now = localTime(system_clock::to_time_t(system_clock::now()));
+            const auto date = year{now.tm_year + 1900} / (now.tm_mon + 1) / now.tm_mday;
+            constexpr auto weekdays = std::array{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"};
+            json currentDate{
+              {"date", std::format("{:%F}", date)},
+              {"weekday", weekdays[now.tm_wday]},
+            };
+            if (const auto info = lunar::dayInfo(date); info) {
+                const auto &lunarDate = info->lunarDate;
+                const auto ganzhiName = [](const lunar::Ganzhi &value) {
+                    return std::format("{}{}", lunar::name(value.stem), lunar::name(value.branch));
+                };
+                auto &calendar = currentDate["lunar"];
+                calendar = {
+                  {"year", lunarDate.year},
+                  {"month", lunarDate.month},
+                  {"day", lunarDate.day},
+                  {"is_leap_month", lunarDate.isLeap},
+                  {"zodiac", lunar::name(info->zodiac)},
+                  {"year_ganzhi", ganzhiName(info->yearGanzhi)},
+                  {"month_ganzhi", ganzhiName(info->monthGanzhi)},
+                  {"day_ganzhi", ganzhiName(info->dayGanzhi)},
+                  {"moon_phase", lunar::name(info->moonPhase)},
+                };
+                if (info->solarTerm) {
+                    calendar["solar_term"] = lunar::name(*info->solarTerm);
+                }
+                if (info->festival) {
+                    calendar["festival"] = lunar::name(*info->festival);
+                }
+            }
+            return currentDate;
+        }
+
         /// @brief 构建 Executor 消息列表（包含收藏表情的单条 system + 单条 user）
         /// @details 上下文组装为键序固定的单个 JSON 对象（ordered_json 按插入顺序序列化）作为单条
-        /// user 消息：current_session → session_memory → conversation_summaries → earlier_messages → person_memories →
-        /// shared_conversations → recent_messages → new_messages → sent_messages → response_requirements（仅有 Router
-        /// 策略时）→ activities。可选的会话标识由 LlmClient 按模型配置在请求中插入。
+        /// user 消息：current_session → current_date → session_memory → conversation_summaries → earlier_messages →
+        /// person_memories → shared_conversations → recent_messages → new_messages → sent_messages →
+        /// response_requirements（仅有 Router 策略时）→ activities。可选的会话标识由 LlmClient 按模型配置在请求中插入。
         [[nodiscard]] auto buildPrompt(
           const ChatRecordManager &chatRecords, const std::optional<RouterDecision> &decision) -> json {
             json messages = json::array();
@@ -173,6 +212,7 @@ namespace insoulforge::ExecutorAgent {
                 }
             }
             context["current_session"] = std::move(sessionInfo);
+            context["current_date"] = buildCurrentDate();
             const auto sessionMemory = MemoryStore::getShortTermMemory(sessionId);
             context["session_memory"] = MemoryStore::projectShortTermMemory(sessionMemory);
             context["conversation_summaries"] = MemoryStore::conversationSummaries(sessionMemory);

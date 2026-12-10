@@ -63,6 +63,14 @@ FetchContent_Declare(nlohmann_json
 )
 FetchContent_MakeAvailable(nlohmann_json)
 
+FetchContent_Declare(chinese_lunar_calendar
+    EXCLUDE_FROM_ALL
+    URL https://codeload.github.com/DreamDonghao/ChineseLunarCalendar/tar.gz/9b94cec1581468a76f38f340e0aa22add54af192
+    URL_HASH SHA256=06565fdc1826e7d6f6a41f23c759beee21176d653a7136bc7f1bc4c6f6b7a266
+    ${dependency_archive_options}
+)
+FetchContent_MakeAvailable(chinese_lunar_calendar)
+
 # Lua 5.4.9，供自定义工具在进程内执行。
 FetchContent_Declare(lua
     URL https://www.lua.org/ftp/lua-5.4.9.tar.gz

@@ -16,6 +16,7 @@ list(REMOVE_ITEM backend_sources "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp")
 add_library(insoulforge_backend OBJECT ${backend_sources})
 target_include_directories(insoulforge_backend PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" include)
 target_link_libraries(insoulforge_backend PUBLIC
+    ChineseLunarCalendar::ChineseLunarCalendar
     Drogon::Drogon
     GIF::GIF
     JPEG::JPEG
@@ -50,7 +51,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND NOT APPLE)
 endif()
 
 include(cmake/DeploymentAssets.cmake)
-add_dependencies(insoulforge frontend tokenizer_resources)
+add_dependencies(insoulforge frontend tokenizer_resources chinese_lunar_calendar_notices)
 
 include(CTest)
 add_subdirectory(tests)

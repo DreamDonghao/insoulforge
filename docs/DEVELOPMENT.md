@@ -31,6 +31,8 @@ Drogon 由项目的 `FetchContent` 按固定 Git commit 获取，当前提交包
 
 Lua 5.4.9 通过 `FetchContent` 下载 [Lua 官网](https://www.lua.org/ftp/)的正式源码包，校验官方 SHA-256，并静态链接供自定义工具在进程内执行。离线构建可通过 `-DFETCHCONTENT_SOURCE_DIR_LUA=/path/to/lua-5.4.9` 指定解压后的源码目录。
 
+[ChineseLunarCalendar](https://github.com/DreamDonghao/ChineseLunarCalendar) 是回复上下文的构建依赖。CMake 通过 `FetchContent` 下载固定提交的源码压缩包，校验 SHA-256 并静态链接。离线构建可通过 `-DFETCHCONTENT_SOURCE_DIR_CHINESE_LUNAR_CALENDAR=/path/to/ChineseLunarCalendar` 指定对应源码。构建产物的 `resources/licenses/ChineseLunarCalendar/` 包含库的 MIT 许可证和香港天文台历表公告。使用和分发历表须遵守该公告，商业使用需要香港天文台事先书面授权。
+
 ### Ubuntu 26.04
 
 先安装与 Dockerfile `builder` 阶段相同的系统依赖。Docker 构建通过 `-DOPENSSL_USE_STATIC_LIBS=OFF` 链接发行版的共享 OpenSSL：
@@ -415,7 +417,9 @@ MessageService → OneBot API
   人物昵称由 `PersonNameResolver` 后台查询，最多四路并发、同 QQ 去重，超时 5 秒、失败冷却 60 秒；接口立即返回缓存及 `name_pending`。
   前端有待查询昵称时每 2 秒刷新概要，不重新获取记忆正文，离开页面取消轮询和请求；进程退出时昵称队列停止接单并丢弃迟到结果。
   `PersonMemoryStore` 只批量读取 `recent_messages` 中去重后的真实发送者档案，不加载仅被提及、其他会话出现或没有档案的人。
-  上下文顺序为 `current_session → session_memory → conversation_summaries → earlier_messages → person_memories → shared_conversations → recent_messages → response_requirements → activities（仅有启用、在线且 active 的服务时提供）`（`response_requirements` 仅在有 Router 策略时提供）；
+  上下文顺序为 `current_session → current_date → session_memory → conversation_summaries → earlier_messages → person_memories → shared_conversations → recent_messages → response_requirements → activities（仅有启用、在线且 active 的服务时提供）`（`response_requirements` 仅在有 Router 策略时提供）；
+  群聊和私聊的顶层字段 `current_date` 均包含公历日期 `date`（`YYYY-MM-DD`）和中文星期 `weekday`。每次回复生成采样一次，使用与消息时间一致的服务端本地时区，Docker 默认为北京时间。
+  日期在 1901-02-19 至 2100-02-08（含首尾）内时，`lunar` 提供农历年月日、闰月标记、生肖、年／月／日干支及近似月相。当天有节气或库收录的传统节日时，分别提供 `solar_term` 和 `festival`。
   Executor 消息投影将原记录的 `memories` 输出为 `recalled_memories`，人物待整理条目的写入时间输出为 `created_at`；原始记录、数据库及前端 API 的字段不变。
   新条目也直接提供给模型，一次回复期间固定快照。旧自由文本记忆不猜测归属、不自动迁入人物档案。
 - **好感度评估**：联合提取返回独立的 `memories` 和 `affinity_changes` 数组，允许两者为空或涉及不同用户。

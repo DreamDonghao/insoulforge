@@ -29,3 +29,13 @@ add_custom_target(tokenizer_resources ALL
         "${TOKENIZER_RESOURCE_DIR}/ggml-vocab-qwen2.gguf"
     VERBATIM
 )
+
+set(lunar_notices_dir "${DEPLOY_DIR}/resources/licenses/ChineseLunarCalendar")
+add_custom_target(chinese_lunar_calendar_notices
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${lunar_notices_dir}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${chinese_lunar_calendar_SOURCE_DIR}/LICENSE"
+        "${chinese_lunar_calendar_SOURCE_DIR}/HKO-NOTICE.txt"
+        "${lunar_notices_dir}"
+    VERBATIM
+)
