@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 4.3)
-project(insoulforge VERSION 1.8.0 LANGUAGES C CXX)
+project(insoulforge VERSION 1.9.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
