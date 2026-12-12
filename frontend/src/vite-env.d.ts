@@ -44,8 +44,15 @@ export interface LLMConfig {
     editPath?: string
 }
 
+export interface RouterJevActionCriteria {
+    skip: string
+    reply: string
+    unclear: string
+}
+
 export interface LLMConfigsPayload {
     routerJevEnabled: boolean
+    routerJevActionCriteria: RouterJevActionCriteria
     routerLlm: LLMConfig[]
     routerJev: LLMConfig[]
     executor: LLMConfig[]

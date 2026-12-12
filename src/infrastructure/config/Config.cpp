@@ -163,6 +163,18 @@ namespace insoulforge {
             return std::unexpected(
               ConfigError{.type = ConfigErrorType::InvalidArgument, .message = "routerJevEnabled 必须是布尔值"});
         }
+        const auto &criteria = llm.at("routerJevActionCriteria");
+        if (!criteria.is_object() || criteria.size() != 3) {
+            return std::unexpected(ConfigError{.type = ConfigErrorType::InvalidArgument,
+              .message = "Router Jev 回复判定文案必须包含 skip、reply 和 unclear"});
+        }
+        for (const auto *choice: {"skip", "reply", "unclear"}) {
+            const auto &text = atOrNull(criteria, choice);
+            if (!text.is_string() || trim(text.get<std::string>()).empty()) {
+                return std::unexpected(ConfigError{.type = ConfigErrorType::InvalidArgument,
+                  .message = std::format("Router Jev 的 {} 判定文案必须是非空字符串", choice)});
+            }
+        }
         for (const auto *role: kLlmRoles) {
             const auto &models = llm.at(role);
             if (!models.is_array() || models.empty() || models.size() > kMaxModelsPerRole) {
@@ -205,6 +217,7 @@ namespace insoulforge {
         memory = loadChatList(llm.at("memory"), false);
 
         routerJevEnabled = getBool(llm, "routerJevEnabled", false);
+        m_routerJevActionCriteria = criteria;
         routerJev.clear();
         for (const auto &cfg: llm.at("routerJev")) {
             JevModelConfig item;
@@ -339,6 +352,7 @@ namespace insoulforge {
         } else if (name == "routerJev") {
             routerJev = std::move(value.routerJev);
             routerJevEnabled = value.routerJevEnabled;
+            m_routerJevActionCriteria = std::move(value.m_routerJevActionCriteria);
         } else if (name == "executor") {
             executor = std::move(value.executor);
         } else if (name == "executorThinking") {
@@ -366,12 +380,12 @@ namespace insoulforge {
         return routerJev;
     }
 
-    auto Config::enabledRouterJevConfigs() const -> std::vector<JevModelConfig> {
+    auto Config::enabledRouterJevSettings() const -> RouterJevSettings {
         std::scoped_lock lock(m_updateMutex);
         if (!routerJevEnabled) {
             return {};
         }
-        return routerJev;
+        return {.models = routerJev, .actionCriteria = m_routerJevActionCriteria, .botName = botName};
     }
 
     auto Config::isRouterJevEnabled() const -> bool {

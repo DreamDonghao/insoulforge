@@ -496,6 +496,8 @@ Router Jev 默认指向 OpenRouter Decisions API，`llm.routerJevEnabled` 默认
 可在管理后台修改并即时更新运行时配置。启动时若文件不存在则创建默认配置；若
 JSON 损坏则备份为 `config.json.broken.<时间戳>` 后重建；缺失或类型不匹配的字段会补默认值并回写。管理后台保存时先写入临时文件，再原子替换原文件。
 
+Router Jev 的候选节点共用 `llm.routerJevActionCriteria`。旧配置缺少该对象时补入原有的默认文案。后台读取 `GET /admin/api/llm-configs`，通过 `POST /admin/api/llm-config` 保存 Router Jev 时可提交 `actionCriteria`，包含 `skip`、`reply` 和 `unclear` 三条非空字符串。省略对象会保留已保存的文案。成功保存后，后续 Jev 请求将文案用于 `questions.action.criteria`，并将其中的 `{botName}` 替换为当前机器人名称。
+
 所有模型角色均按各自的候选数组索引顺序（`0, 1, 2...`）依次尝试：首项模型在耗尽自身 `maxRetries` 或上层业务内容解析失败后自动切换到第二项，再失败切换到第三项，未配置完整的槽位自动跳过；新增备用槽位默认 `maxRetries = 0` 以避免串行重试延迟叠加。对 `executor` 而言，单轮降级不额外消耗工具迭代轮数、不重复执行已完成工具，下一轮仍从首项模型开始；对 `memory` 维护任务，收到取消信号后立即中止，不会继续切换到后续备用模型；对 `image` 描述缓存，任意已配置候选模型的成功缓存均可直接复用。
 
 `executor` 数组的每个候选节点可分别开启“首条用户消息发送会话标识”（`sessionMarkerEnabled`，默认关闭）。开启后，请求在 `system` 消息后插入一条独立的 `user` 消息，内容为稳定的会话标识，例如 `insoulforge:executor:group:123456`，之后接原有上下文和工具交互消息。适用于支持连续两条 `user` 消息且按首条用户消息识别会话的接口。此开关与“发送提示词缓存键”（`promptCacheKeyEnabled`）独立。

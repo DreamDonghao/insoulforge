@@ -4,7 +4,7 @@
  * @brief LLM 配置管理组件（含 Router LLM / Router Jev 双通道、优先级模型队列与稳定性统计）
  */
 import {computed, inject, onMounted, reactive, ref, type Ref} from 'vue'
-import type {ApiResponse, LLMConfig, LLMConfigsPayload, LLMRoleName, ModelSlotStats} from '../../vite-env'
+import type {ApiResponse, LLMConfig, LLMConfigsPayload, LLMRoleName, ModelSlotStats, RouterJevActionCriteria} from '../../vite-env'
 
 import {confirmDiscard} from '../../composables/useUnsavedChanges'
 import {useAdminWebSocket} from '../../composables/useAdminWebSocket'
@@ -81,6 +81,7 @@ const changeRouterChannel = (event: Event): void => {
 
 const llmConfigs = reactive<Partial<Record<LLMRoleName, LLMConfig[]>>>({})
 const routerJevEnabled = ref(false)
+const routerJevActionCriteria = ref<RouterJevActionCriteria>()
 const requestStats = ref<Record<string, Record<string, ModelSlotStats>>>({})
 const clearingStats = ref(false)
 
@@ -109,6 +110,7 @@ const loadConfigs = async (): Promise<void> => {
       throw new Error('模型配置数据无效')
     }
     routerJevEnabled.value = Boolean(data.routerJevEnabled)
+    routerJevActionCriteria.value = data.routerJevActionCriteria
     const roles: LLMRoleName[] = ['routerLlm', 'routerJev', 'executor', 'executorThinking', 'image', 'asr', 'imageGeneration', 'memory', 'embedding']
     for (const role of roles) {
       if (Array.isArray(data[role])) {
@@ -137,10 +139,11 @@ useAdminWebSocket(event => {
   }
 })
 
-const updateConfig = (name: string, models: LLMConfig[], enabled?: boolean): void => {
+const updateConfig = (name: string, models: LLMConfig[], enabled?: boolean, actionCriteria?: RouterJevActionCriteria): void => {
   llmConfigs[name as LLMRoleName] = models
-  if (name === 'routerJev' && typeof enabled === 'boolean') {
-    routerJevEnabled.value = enabled
+  if (name === 'routerJev') {
+    if (typeof enabled === 'boolean') routerJevEnabled.value = enabled
+    if (actionCriteria) routerJevActionCriteria.value = actionCriteria
   }
 }
 
@@ -197,6 +200,7 @@ const clearRoleStats = async (slotIndex: number | null): Promise<void> => {
           <LLMModelForm v-if="llmConfigs[activeRole]" :key="activeRole" ref="modelForm"
                         :name="activeRole" :initial-models="llmConfigs[activeRole]"
                         :initial-enabled="routerJevEnabled"
+                        :initial-action-criteria="routerJevActionCriteria"
                         :role-stats="requestStats[activeRole]"
                         :clearing-stats="clearingStats"
                         @saved="updateConfig"

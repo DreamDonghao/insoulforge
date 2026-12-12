@@ -174,18 +174,20 @@ namespace insoulforge::MessageRouter {
         }
 
         /// @brief 一次请求判断是否回复，并给回复生成器提供语气与长度建议。
-        [[nodiscard]] auto buildJevQuestions() -> json {
+        [[nodiscard]] auto buildJevQuestions(json criteria, const std::string &botName) -> json {
+            constexpr std::string_view botNamePlaceholder = "{botName}";
+            for (auto &value: criteria) {
+                auto &text = value.get_ref<std::string &>();
+                size_t position = 0;
+                while ((position = text.find(botNamePlaceholder, position)) != std::string::npos) {
+                    text.replace(position, botNamePlaceholder.size(), botName);
+                    position += botName.size();
+                }
+            }
             json action;
             action["type"] = "choice";
             action["instructions"] = std::string(kGroupRoutingTask).append(kContextInstructions);
-            const std::string &botName = Config::instance().botName;
-            action["criteria"] = {
-              {"skip", "值得回应的内容已全部被回复覆盖，或仅剩广告、刷屏、无实质内容的表情复读及不宜插入的群友互聊"},
-              {"reply",
-                std::format("仍有未覆盖且值得{0}回应的问题、补充或反馈，或有感兴趣的分享、有梗可发挥的话题值得自然接续",
-                  botName)},
-              {"unclear", "无法确定已发送内容是否覆盖问题，或是否仍有值得回应的内容"},
-            };
+            action["criteria"] = std::move(criteria);
 
             json tone;
             tone["type"] = "choice";
@@ -320,8 +322,9 @@ namespace insoulforge::MessageRouter {
 
         // 群聊若启用了 Router Jev，先按其模型数组顺序请求；未采纳或全部请求失败时交由独立的 Router LLM 通道判断。
         if (!sessionId.isPrivate()) {
-            const auto jevConfigs = config.enabledRouterJevConfigs();
-            const auto jevQuestions = jevConfigs.empty() ? json{} : buildJevQuestions();
+            auto [jevConfigs, actionCriteria, botName] = config.enabledRouterJevSettings();
+            const auto jevQuestions =
+              jevConfigs.empty() ? json{} : buildJevQuestions(std::move(actionCriteria), botName);
             for (size_t index = 0; index < jevConfigs.size(); ++index) {
                 const auto &jev = jevConfigs[index];
                 if (!JevClient::isConfigured(jev.api)) {

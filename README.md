@@ -118,6 +118,8 @@ Jev 只处理通过硬规则的群聊消息；私聊直接进入 Executor，群�
 `answers.action.confidence` 低于「最低置信度」（默认 0.60）、缺失或无效，或判断结果为 `unclear`、请求失败时，
 再调用 Router LLM。这里比较的是 `confidence`，不是 `probabilities.reply`；保存阈值后立即生效。
 
+在「模型配置 → 回复决策 → Router Jev」的「回复判定文案」中，可编辑跳过回复、需要回复和无法确定的判断条件。所有 Jev 候选模型共用这三条文案，保存后从下一次判定起生效。`{botName}` 会替换为当前机器人名称。
+
 全局运行配置保存在 `data/config.json`，包括 LLM、OneBot、记忆与执行参数。文件不存在时程序会写入默认内容；缺失或类型错误的字段会在启动时自动修复。配置文件已被
 Git 忽略，Docker 部署时通过 `/opt/insoulforge/data:/app/data` 挂载宿主机数据目录即可持久化。
 

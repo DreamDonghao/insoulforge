@@ -5,7 +5,7 @@ import FieldError from '../../components/FieldError.vue'
 import FieldHelp from '../../components/FieldHelp.vue'
 import {I32_MAX, numberError} from '../../utils/validation'
 import {useUnsavedChanges} from '../../composables/useUnsavedChanges'
-import type {ApiResponse, LLMConfig, ModelSlotStats} from '../../vite-env'
+import type {ApiResponse, LLMConfig, ModelSlotStats, RouterJevActionCriteria} from '../../vite-env'
 
 const MAX_MODELS_PER_ROLE = 10
 
@@ -14,12 +14,13 @@ const props = defineProps<{
   initialModels?: LLMConfig[]
   initialConfig?: LLMConfig
   initialEnabled?: boolean
+  initialActionCriteria?: RouterJevActionCriteria
   roleStats?: Record<string, ModelSlotStats>
   clearingStats?: boolean
 }>()
 
 const emit = defineEmits<{
-  saved: [name: string, models: LLMConfig[], enabled?: boolean]
+  saved: [name: string, models: LLMConfig[], enabled?: boolean, actionCriteria?: RouterJevActionCriteria]
   clearStats: [slotIndex: number | null]
 }>()
 
@@ -78,6 +79,15 @@ const normalizeModelsInput = (): LLMConfig[] => {
 
 const models = ref<LLMConfig[]>(normalizeModelsInput())
 const routerJevEnabled = ref<boolean>(Boolean(props.initialEnabled))
+const initialCriteria = (): RouterJevActionCriteria =>
+  ({skip: '', reply: '', unclear: '', ...props.initialActionCriteria})
+const actionCriteria = ref(initialCriteria())
+const criteriaFields = [
+  {key: 'skip', label: '跳过回复'},
+  {key: 'reply', label: '需要回复'},
+  {key: 'unclear', label: '无法确定'}
+] as const
+const criteriaFieldId = (key: keyof RouterJevActionCriteria): string => `model-router-jev-criteria-${key}`
 const activeSlot = ref<number>(0)
 
 const activeConfig = computed<LLMConfig>(() => models.value[activeSlot.value] ?? models.value[0])
@@ -88,12 +98,12 @@ watch(() => activeConfig.value?.apiType, type => {
   if (type === 'openrouter' && activeConfig.value.path === '/images/generations') activeConfig.value.path = '/images'
 })
 
-const serializeState = (items: LLMConfig[], enabled: boolean): string =>
-  JSON.stringify(props.name === 'routerJev' ? {enabled, models: items} : {models: items})
+const serializeState = (items: LLMConfig[], enabled: boolean, criteria: RouterJevActionCriteria): string =>
+  JSON.stringify(props.name === 'routerJev' ? {enabled, actionCriteria: criteria, models: items} : {models: items})
 
 const saving: Ref<boolean> = ref(false)
-const savedState = ref<string>(serializeState(models.value, routerJevEnabled.value))
-const dirty = computed(() => serializeState(models.value, routerJevEnabled.value) !== savedState.value)
+const savedState = ref<string>(serializeState(models.value, routerJevEnabled.value, actionCriteria.value))
+const dirty = computed(() => serializeState(models.value, routerJevEnabled.value, actionCriteria.value) !== savedState.value)
 useUnsavedChanges(() => dirty.value, () => saving.value)
 
 const showApiKey: Ref<boolean> = ref(false)
@@ -101,14 +111,16 @@ const rangeHintsDismissed = ref(false)
 const submitted = ref(false)
 const touched = ref<Record<string, boolean>>({})
 
-watch([() => props.initialModels, () => props.initialConfig, () => props.initialEnabled], () => {
+watch([() => props.initialModels, () => props.initialConfig, () => props.initialEnabled, () => props.initialActionCriteria], () => {
   const preserveDraft = dirty.value || saving.value
   const incoming = normalizeModelsInput()
   const incomingEnabled = Boolean(props.initialEnabled)
-  savedState.value = serializeState(incoming, incomingEnabled)
+  const incomingCriteria = initialCriteria()
+  savedState.value = serializeState(incoming, incomingEnabled, incomingCriteria)
   if (!preserveDraft) {
     models.value = incoming
     routerJevEnabled.value = incomingEnabled
+    actionCriteria.value = incomingCriteria
     if (activeSlot.value >= models.value.length) {
       activeSlot.value = Math.max(0, models.value.length - 1)
     }
@@ -189,8 +201,18 @@ const validateSlot = (cfg: LLMConfig, slotIndex: number): Record<string, string>
   return result
 }
 
+const criteriaErrors = computed<Record<string, string>>(() => {
+  const result: Record<string, string> = {}
+  if (props.name === 'routerJev') {
+    for (const {key} of criteriaFields) {
+      if (!actionCriteria.value[key].trim()) result[criteriaFieldId(key)] = '请输入判定文案'
+    }
+  }
+  return result
+})
+
 const allErrors = computed<Record<string, string>>(() => {
-  const combined: Record<string, string> = {}
+  const combined = {...criteriaErrors.value}
   models.value.forEach((cfg, idx) => {
     for (const [key, msg] of Object.entries(validateSlot(cfg, idx))) {
       if (msg) combined[key] = msg
@@ -222,6 +244,13 @@ const fieldAttrs = (id: string, hintId?: string) => {
 
 const validateForm = async (): Promise<boolean> => {
   submitted.value = true
+  const firstCriteriaError = Object.keys(criteriaErrors.value)[0]
+  if (firstCriteriaError) {
+    if (typeof document !== 'undefined') {
+      document.getElementById(firstCriteriaError)?.focus()
+    }
+    return false
+  }
   for (let idx = 0; idx < models.value.length; idx++) {
     const slotErrors = Object.entries(validateSlot(models.value[idx], idx)).filter(([, msg]) => Boolean(msg))
     if (slotErrors.length > 0) {
@@ -336,6 +365,7 @@ const saveLLMConfig = async (): Promise<void> => {
   if (saving.value || !(await validateForm())) return
   const snapshotModels = models.value.map(item => ({...item}))
   const snapshotEnabled = routerJevEnabled.value
+  const snapshotCriteria = {...actionCriteria.value}
   const name = props.name
   saving.value = true
   try {
@@ -345,6 +375,7 @@ const saveLLMConfig = async (): Promise<void> => {
     }
     if (name === 'routerJev') {
       payload.enabled = snapshotEnabled
+      payload.actionCriteria = snapshotCriteria
     }
     const resp = await fetch('/admin/api/llm-config', {
       method: 'POST',
@@ -354,8 +385,12 @@ const saveLLMConfig = async (): Promise<void> => {
     const data: ApiResponse = await resp.json()
     if (resp.ok && data.success) {
       showToast?.('模型配置已保存')
-      savedState.value = serializeState(snapshotModels, snapshotEnabled)
-      emit('saved', name, snapshotModels, name === 'routerJev' ? snapshotEnabled : undefined)
+      savedState.value = serializeState(snapshotModels, snapshotEnabled, snapshotCriteria)
+      if (name === 'routerJev') {
+        emit('saved', name, snapshotModels, snapshotEnabled, snapshotCriteria)
+      } else {
+        emit('saved', name, snapshotModels)
+      }
     } else {
       showToast?.(data.error || '保存失败', true)
     }
@@ -379,6 +414,22 @@ defineExpose({dirty, saving, models, activeSlot, activeConfig, routerJevEnabled,
           <p :id="`model-${name}-enabled-hint`" class="setting-summary">开启后群聊先按下方顺序请求 Router Jev；关闭后直接由 Router LLM 判断，已填写的配置会保留。</p>
         </div>
         <input :id="`model-${name}-enabled`" v-model="routerJevEnabled" type="checkbox" :disabled="saving" :aria-describedby="`model-${name}-enabled-hint`">
+      </div>
+    </section>
+
+    <section v-if="name === 'routerJev'" class="config-section" aria-labelledby="model-router-jev-criteria-title">
+      <div class="section-header">
+        <h2 id="model-router-jev-criteria-title" class="section-title">回复判定文案</h2>
+        <FieldHelp id="model-router-jev-criteria-help" label="回复判定文案">
+          所有 Router Jev 候选模型共用。保存后从下一次判定起生效。在文案中使用 <code v-pre>{botName}</code> 可引用当前机器人名称。
+          判定为无法确定时，会交由 Router LLM 判断。
+        </FieldHelp>
+      </div>
+      <div v-for="field in criteriaFields" :key="field.key" class="form-group">
+        <label :for="criteriaFieldId(field.key)" class="form-label">{{ field.label }}</label>
+        <textarea v-bind="fieldAttrs(criteriaFieldId(field.key))" v-model="actionCriteria[field.key]"
+                  class="form-input criteria-input" rows="3" :disabled="saving" required></textarea>
+        <FieldError :field="criteriaFieldId(field.key)" :message="errors[criteriaFieldId(field.key)]"/>
       </div>
     </section>
 
@@ -801,6 +852,12 @@ defineExpose({dirty, saving, models, activeSlot, activeConfig, routerJevEnabled,
   padding: 6px 10px;
   line-height: 22px;
   background-color: color-mix(in srgb, var(--input-bg) 75%, var(--card-bg));
+}
+.criteria-input {
+  height: auto;
+  min-height: 84px;
+  font-family: inherit;
+  font-size: inherit;
 }
 .range-hint { margin: 0; color: var(--text-secondary); visibility: hidden; }
 .model-config:not(.range-hints-dismissed) .numeric-field > .form-input:focus ~ .range-hint { visibility: visible; }

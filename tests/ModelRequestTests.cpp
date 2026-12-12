@@ -56,7 +56,7 @@ namespace {
     void testConfiguration(const std::filesystem::path &path) {
         auto &config = Config::instance();
         require(config.initialize(path.string()).has_value() && !config.isRouterJevEnabled() &&
-                  config.enabledRouterJevConfigs().empty(),
+                  config.enabledRouterJevSettings().models.empty(),
           "Router Jev must default off");
         {
             std::ofstream file(path);
@@ -72,10 +72,10 @@ namespace {
           "legacy jevWindowSize did not migrate to routerWindowSize");
 
         auto jevList = config.getLLMConfig("routerJev");
-        require(config.isRouterJevEnabled() && !config.enabledRouterJevConfigs().empty(),
+        require(config.isRouterJevEnabled() && !config.enabledRouterJevSettings().models.empty(),
           "legacy Jev key did not migrate to routerJevEnabled");
         require(config.saveLLMConfig("routerJev", {{"enabled", false}, {"models", jevList}}).has_value() &&
-                  !config.isRouterJevEnabled() && config.enabledRouterJevConfigs().empty() &&
+                  !config.isRouterJevEnabled() && config.enabledRouterJevSettings().models.empty() &&
                   config.getLLMConfig("routerJev") == jevList,
           "disabling Router Jev did not take effect or changed the saved credentials");
         require(!config.saveLLMConfig("routerJev", {{"enabled", "true"}, {"models", jevList}}) &&
@@ -83,8 +83,30 @@ namespace {
           "Router Jev accepted a non-boolean setting");
         require(config.saveLLMConfig("routerJev", jevList).has_value() &&
                   config.initialize(path.string()).has_value() && !config.isRouterJevEnabled() &&
-                  config.enabledRouterJevConfigs().empty(),
+                  config.enabledRouterJevSettings().models.empty(),
           "saving models without enabled or restart reset the Router Jev switch");
+
+        const auto defaultCriteria = config.getAllLLMConfigs().at("routerJevActionCriteria");
+        require(defaultCriteria.size() == 3 && getStr(defaultCriteria, "reply").contains("{botName}"),
+          "legacy configuration did not receive the default Router Jev criteria");
+        const json customCriteria = {
+          {"skip", "已回答"}, {"reply", " {botName} 可以补充\n结合上下文 "}, {"unclear", "待确认"}};
+        json jevUpdate = {{"actionCriteria", customCriteria}, {"models", jevList}};
+        require(config.saveLLMConfig("routerJev", jevUpdate).has_value() &&
+                  config.saveLLMConfig("routerJev", jevList).has_value() &&
+                  config.initialize(path.string()).has_value() &&
+                  config.getAllLLMConfigs().at("routerJevActionCriteria") == customCriteria,
+          "criteria were lost after saving without actionCriteria or restarting");
+        jevUpdate["actionCriteria"]["skip"] = 1;
+        require(!config.saveLLMConfig("routerJev", jevUpdate), "numeric criteria were accepted");
+        jevUpdate["actionCriteria"]["skip"] = " \n";
+        require(!config.saveLLMConfig("routerJev", jevUpdate), "blank criteria were accepted");
+        jevUpdate["actionCriteria"].erase("skip");
+        require(!config.saveLLMConfig("routerJev", jevUpdate) &&
+                  config.getAllLLMConfigs().at("routerJevActionCriteria") == customCriteria,
+          "missing criteria were accepted or an invalid update changed the stored criteria");
+        jevUpdate["actionCriteria"] = defaultCriteria;
+        require(config.saveLLMConfig("routerJev", jevUpdate).has_value(), "failed to restore default criteria");
 
         jevList = config.getLLMConfig("routerJev");
         require(jevList[0]["proxyEnabled"] == false && jevList[0]["proxyUrl"] == "",
@@ -329,7 +351,14 @@ namespace {
         }
         // 低置信度时 Router LLM 收到和 Router Jev 完全相同的路由上下文。
         config.routerWindowSize.store(4);
-        config.routerJev = {{.api = apiFor(endpoint, "jev-window-fallback", 0), .minConfidence = 0.6}};
+        const json customCriteria = {{"skip", "已回答"}, {"reply", "请{botName}补充\n继续话题"}, {"unclear", "待确认"}};
+        const json jevModel = {
+          {"apiKey", "fixture"}, {"baseUrl", endpoint}, {"path", "/model-fixture"}, {"model", "jev-window-fallback"}};
+        require(config
+                  .saveLLMConfig("routerJev",
+                    {{"enabled", true}, {"models", json::array({jevModel})}, {"actionCriteria", customCriteria}})
+                  .has_value(),
+          "could not update Router Jev criteria while running");
         config.routerLlm = {{.api = apiFor(endpoint, "router-window", 0)}};
         json records = json::array();
         for (int index = 0; index < 25; ++index) {
@@ -352,8 +381,11 @@ namespace {
               "Router LLM did not reuse the shared routing context");
             require(
               context["chat_records"].back()["activity"]["mode"] == "silent", "Router projection lost Activity mode");
-            const auto jevInstructions =
-              getStr(fixture.bodies.at("jev-window-fallback")["questions"]["action"], "instructions");
+            const auto &action = fixture.bodies.at("jev-window-fallback")["questions"]["action"];
+            require(action["criteria"] == json{{"skip", "已回答"}, {"reply", "请" + config.botName + "补充\n继续话题"},
+                                            {"unclear", "待确认"}},
+              "Router Jev did not send the saved action criteria with the bot name substituted");
+            const auto jevInstructions = getStr(action, "instructions");
             require(messages.size() == 2 && messages[0]["role"] == "system" && messages[1]["role"] == "user" &&
                       getStr(messages[0], "content").ends_with(jevInstructions.substr(jevInstructions.find("sender"))),
               "Router LLM did not include the shared context instructions in its single system message");

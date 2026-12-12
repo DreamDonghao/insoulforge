@@ -109,6 +109,12 @@ namespace insoulforge::ConfigStore {
 
         auto defaultConfig() -> json {
             json llm = {{"routerJevEnabled", false}};
+            llm["routerJevActionCriteria"] = {
+              {"skip", "值得回应的内容已全部被回复覆盖，或仅剩广告、刷屏、无实质内容的表情复读及不宜插入的群友互聊"},
+              {"reply",
+                "仍有未覆盖且值得{botName}回应的问题、补充或反馈，或有感兴趣的分享、有梗可发挥的话题值得自然接续"},
+              {"unclear", "无法确定已发送内容是否覆盖问题，或是否仍有值得回应的内容"},
+            };
             for (const auto *role: kLlmRoles) {
                 llm[role] = json::array({defaultModelForRole(role, 0)});
             }
@@ -196,10 +202,10 @@ namespace insoulforge::ConfigStore {
         auto isStrictField(const std::string_view key) -> bool {
             constexpr std::array strictKeys{"personCompressionTriggerTokens", "personCompressionTargetTokens",
               "timeoutSeconds", "maxRetries", "proxyEnabled", "proxyUrl", "affinityEnabled", "routerWindowSize",
-              "routerJevEnabled", "conversationSummaryMaxChars", "conversationSummaryMaxCount",
-              "personMemoryEntryMaxChars", "longTermMemoryEntryMaxChars", "personProfileEntryMaxChars",
-              "personProfileMaxChars", "personRelationshipEntryMaxChars", "personRelationshipMaxChars",
-              "personInteractionEntryMaxChars", "personInteractionMaxChars"};
+              "routerJevEnabled", "routerJevActionCriteria", "conversationSummaryMaxChars",
+              "conversationSummaryMaxCount", "personMemoryEntryMaxChars", "longTermMemoryEntryMaxChars",
+              "personProfileEntryMaxChars", "personProfileMaxChars", "personRelationshipEntryMaxChars",
+              "personRelationshipMaxChars", "personInteractionEntryMaxChars", "personInteractionMaxChars"};
             return std::ranges::find(strictKeys, key) != strictKeys.end();
         }
 
@@ -460,12 +466,17 @@ namespace insoulforge::ConfigStore {
         }
 
         json llm = getSection("llm");
-        if (name == "routerJev" && config.is_object() && config.contains("enabled")) {
-            if (!config["enabled"].is_boolean()) {
-                return std::unexpected(
-                  ConfigError{.type = ConfigErrorType::InvalidArgument, .message = "enabled 必须是布尔值"});
+        if (name == "routerJev" && config.is_object()) {
+            if (config.contains("enabled")) {
+                if (!config["enabled"].is_boolean()) {
+                    return std::unexpected(
+                      ConfigError{.type = ConfigErrorType::InvalidArgument, .message = "enabled 必须是布尔值"});
+                }
+                llm["routerJevEnabled"] = config["enabled"];
             }
-            llm["routerJevEnabled"] = config["enabled"];
+            if (config.contains("actionCriteria")) {
+                llm["routerJevActionCriteria"] = config["actionCriteria"];
+            }
         }
 
         const json &previousList = atOrNull(llm, name.c_str());

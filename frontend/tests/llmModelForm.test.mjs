@@ -49,6 +49,7 @@ function form(name = 'imageGeneration', overrides = {}, extraProps = {}) {
     name,
     initialModels: Array.isArray(overrides) ? overrides.map(item => defaultModel(item)) : [defaultModel(overrides)],
     initialEnabled: false,
+    initialActionCriteria: name === 'routerJev' ? {skip: '已回答', reply: '还有问题', unclear: '待确认'} : undefined,
     roleStats: {},
     clearingStats: false,
     ...extraProps
@@ -179,6 +180,7 @@ test('all model forms show and save independent request timeout and retry settin
     try {
       const html = await view.html()
       assert.ok(html.includes('请求超时（秒）') && html.includes('失败重试次数'))
+      assert.equal(html.includes('回复判定文案'), name === 'routerJev')
       assert.ok(html.includes('min="1"') && html.includes('max="3600"') && html.includes('max="10"'))
       assert.equal(html.includes('可能重复生成并计费'), name === 'imageGeneration')
       assert.equal(html.includes('相同向量模型'), name === 'embedding')
@@ -193,6 +195,7 @@ test('all model forms show and save independent request timeout and retry settin
       assert.equal(view.requests[0].body.models[0].timeoutSeconds, 600)
       assert.equal(view.requests[0].body.models[0].maxRetries, 2)
       assert.equal(view.requests[0].body.name, name)
+      assert.deepEqual(view.requests[0].body.actionCriteria, view.props.initialActionCriteria)
       view.props.initialModels = [{...view.props.initialModels[0], timeoutSeconds: 45, maxRetries: 1}]
       await vue.nextTick()
       assert.equal(view.state.activeConfig.timeoutSeconds, 45)

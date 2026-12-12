@@ -123,6 +123,54 @@ test('model save keeps edits made during a request and saves only the submitted 
   assert.equal(state.dirty, true)
 })
 
+test('Router Jev criteria are validated, saved with the model config, and tracked as unsaved changes', async () => {
+  const initialActionCriteria = {skip: '已回答', reply: '还有问题', unclear: '待确认'}
+  const model = {model: 'jev', minConfidence: 0.6, timeoutSeconds: 10, maxRetries: 0}
+  let submitted, saved, focused
+  globalThis.document.getElementById = id => ({focus: () => { focused = id }})
+  globalThis.fetch = async (_url, options) => {
+    submitted = JSON.parse(options.body)
+    return response({success: true})
+  }
+  const state = mount('llm/LLMModelForm', {
+    name: 'routerJev', initialModels: [model], initialEnabled: false, initialActionCriteria,
+    onSaved: (...args) => { saved = args }
+  })
+  assert.equal(state.actionCriteria.reply, '还有问题')
+  state.actionCriteria.reply = ' \n'
+  assert.equal(state.dirty, true)
+  await state.saveLLMConfig()
+  assert.equal(focused, 'model-router-jev-criteria-reply')
+  assert.equal(submitted, undefined)
+
+  state.actionCriteria.reply = '请{botName}回应\n接续话题'
+  await state.saveLLMConfig()
+  const criteria = {...initialActionCriteria, reply: '请{botName}回应\n接续话题'}
+  assert.deepEqual(submitted, {name: 'routerJev', models: [model], enabled: false, actionCriteria: criteria})
+  assert.deepEqual(saved, ['routerJev', [model], false, criteria])
+  assert.equal(state.dirty, false)
+})
+
+test('Router Jev updates preserve omitted settings', async () => {
+  const criteria = {skip: '已回答', reply: '还有问题', unclear: '待确认'}
+  globalThis.fetch = async url => url === '/admin/api/llm-request-stats'
+    ? response({stats: {}})
+    : response({routerLlm: [{model: 'r'}], routerJev: [{model: 'j'}], routerJevEnabled: false, routerJevActionCriteria: criteria})
+  const state = mount('llm/LLMConfig')
+  await flush()
+
+  const models = [{model: 'new-jev'}]
+  state.updateConfig('routerJev', models, true)
+  assert.deepEqual(state.llmConfigs.routerJev, models)
+  assert.equal(state.routerJevEnabled, true)
+  assert.deepEqual(state.routerJevActionCriteria, criteria)
+
+  const updatedCriteria = {...criteria, reply: '需要补充'}
+  state.updateConfig('routerJev', models, undefined, updatedCriteria)
+  assert.equal(state.routerJevEnabled, true)
+  assert.deepEqual(state.routerJevActionCriteria, updatedCriteria)
+})
+
 test('switching model categories or Router channels protects the active form', async () => {
   globalThis.fetch = async url => url === '/admin/api/llm-request-stats'
     ? response({stats: {}})

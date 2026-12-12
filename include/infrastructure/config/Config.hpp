@@ -51,6 +51,12 @@ namespace insoulforge {
         f64 minConfidence = 0.6;
     };
 
+    struct RouterJevSettings {
+        std::vector<JevModelConfig> models;
+        json actionCriteria;
+        std::string botName;
+    };
+
     /// @brief 生图协议及独立编辑路径；旧配置保留 OpenRouter 协议。
     struct ImageGenerationConfig : LLMApiConfig {
         std::string apiType = "openrouter";
@@ -166,7 +172,8 @@ namespace insoulforge {
         /// @brief 线程安全获取各角色当前生效的模型优先级列表快照。
         [[nodiscard]] auto routerLlmConfigs() const -> std::vector<ChatModelConfig>;
         [[nodiscard]] auto routerJevConfigs() const -> std::vector<JevModelConfig>;
-        [[nodiscard]] auto enabledRouterJevConfigs() const -> std::vector<JevModelConfig>;
+        /// @brief 获取同一配置快照中的 Jev 候选节点、回复判定文案和机器人名称；关闭时无候选节点。
+        [[nodiscard]] auto enabledRouterJevSettings() const -> RouterJevSettings;
         [[nodiscard]] auto isRouterJevEnabled() const -> bool;
         [[nodiscard]] auto executorConfigs() const -> std::vector<ChatModelConfig>;
         [[nodiscard]] auto executorThinkingConfigs() const -> std::vector<ChatModelConfig>;
@@ -183,6 +190,7 @@ namespace insoulforge {
         void applyLLMValues(std::string_view name, Config &value);
         void applyQQValues(Config &value);
         void applyMemoryValues(const Config &value);
+        json m_routerJevActionCriteria;
         u64 m_oneBotRevision = 0;
         mutable std::mutex m_updateMutex; ///< 串行化读取、保存和运行时更新，防止并发保存使状态回退。
     };
