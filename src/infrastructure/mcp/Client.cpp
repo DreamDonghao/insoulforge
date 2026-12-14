@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <set>
 #include <utility>
@@ -169,17 +170,6 @@ namespace drogonmcp {
 
     auto Client::isInitialized() const noexcept -> bool { return m_initialized; }
 
-    void Client::traceHttp(drogon::HttpMethod method, std::string_view requestBody, i32 status,
-      std::string_view responseBody) const noexcept {
-        if (!m_options.onHttpTrace)
-            return;
-        try {
-            m_options.onHttpTrace(method, requestBody, status, responseBody);
-        } catch (...) {
-            // 调试记录失败不能改变远程调用结果，尤其不能导致有副作用的工具被重试。
-        }
-    }
-
     auto Client::send(drogon::HttpMethod method, std::string body) -> drogon::Task<Result<drogon::HttpResponsePtr>> {
         auto request = drogon::HttpRequest::newHttpRequest();
         request->setMethod(method);
@@ -195,27 +185,39 @@ namespace drogonmcp {
         if (!m_protocolVersion.empty())
             request->addHeader("MCP-Protocol-Version", m_protocolVersion);
         request->setBody(std::move(body));
+        const auto started = std::chrono::steady_clock::now();
+        const auto traceHttp = [&](i32 status, std::string_view responseBody) noexcept {
+            if (!m_options.onHttpTrace) {
+                return;
+            }
+            const auto elapsed = std::chrono::steady_clock::now() - started;
+            try {
+                m_options.onHttpTrace(method, request->body(), status, responseBody,
+                  std::chrono::duration_cast<std::chrono::milliseconds>(elapsed));
+            } catch (...) {
+                // 调试记录失败不能改变远程调用结果，尤其不能导致有副作用的工具被重试。
+            }
+        };
         try {
             auto response = co_await m_http->sendRequestCoro(request, m_options.timeoutSeconds);
             if (!response) {
-                traceHttp(method, request->body(), 0, "HTTP request returned no response");
+                traceHttp(0, "HTTP request returned no response");
                 co_return failure(ErrorKind::Transport, "HTTP request returned no response");
             }
             // 普通 Drogon HTTP 接口在完整接收后才返回；此限制不是接收过程的内存上限。
             if (response->body().size() > m_options.maxResponseBytes) {
-                traceHttp(method, request->body(), static_cast<i32>(response->statusCode()),
-                  "Response exceeds maxResponseBytes");
+                traceHttp(static_cast<i32>(response->statusCode()), "Response exceeds maxResponseBytes");
                 co_return failure(ErrorKind::Limit, "Response exceeds maxResponseBytes");
             }
-            traceHttp(method, request->body(), static_cast<i32>(response->statusCode()), response->body());
+            traceHttp(static_cast<i32>(response->statusCode()), response->body());
             co_return response;
         } catch (const drogon::HttpException &error) {
-            traceHttp(method, request->body(), 0, error.what());
+            traceHttp(0, error.what());
             // 超时连接可能仍占用请求队列；后续操作使用新连接，不重放当前请求。
             m_http = drogon::HttpClient::newHttpClient(m_origin, &m_loop);
             co_return failure(ErrorKind::Transport, error.what());
         } catch (const std::exception &error) {
-            traceHttp(method, request->body(), 0, error.what());
+            traceHttp(0, error.what());
             throw;
         }
     }

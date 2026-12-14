@@ -1,6 +1,7 @@
 /// @file HttpUtil.cpp
 /// @brief HTTP 请求工具 - 实现
 
+#include <chrono>
 #include <format>
 
 #include <drogon/UploadFile.h>
@@ -163,9 +164,16 @@ namespace insoulforge::HttpUtil {
         };
 
         drogon::HttpResponsePtr resp;
+        const auto started = std::chrono::steady_clock::now();
+        const auto requestDuration = [&] {
+            const auto elapsed = std::chrono::steady_clock::now() - started;
+            return std::chrono::duration_cast<std::chrono::milliseconds>(elapsed);
+        };
         try {
             resp = co_await client->sendRequestCoro(req, timeout);
+            trace.duration = requestDuration();
         } catch (const std::exception &e) {
+            trace.duration = requestDuration();
             Logger::error(sessionId, tag,
               std::format("HTTP 请求异常: {} ({} {}{}) body={}", e.what(), methodName(method), baseUrl, path, bodyLog));
             finishTrace(0, e.what());

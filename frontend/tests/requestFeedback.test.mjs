@@ -439,6 +439,10 @@ test('request records render as focusable native buttons with selected state and
   window.clearInterval = () => {}
   globalThis.fetch = async () => response({entries: [], total: 0})
   const state = mount('diagnostics/RequestDebug')
+  assert.equal(state.formatDuration(0), '0 ms')
+  assert.equal(state.formatDuration(999), '999 ms')
+  assert.equal(state.formatDuration(1000), '1.00 s')
+  assert.equal(state.formatDuration(1253), '1.25 s')
   await flush()
   state.entries = [{id: 1, timestamp: 'now', status: 200, tag: 'test', method: 'POST', url: 'https://example.com', requestBody: '{}', responseBody: '{}'}]
   const {descriptor} = parse(readFileSync(resolve(root, 'src/features/diagnostics/RequestDebug.vue'), 'utf8'))

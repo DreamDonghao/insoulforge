@@ -9,6 +9,7 @@
 #include <format>
 #include <functional>
 #include <iostream>
+#include <chrono>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -534,12 +535,14 @@ namespace {
                   MessageRecord::extractRecallText(recognized).find("语音正文") != std::string::npos,
           "recognized voice was missing from model projection or recall text");
         const auto trace = HttpTrace::instance().query(0, 8);
-        require(std::ranges::any_of(trace, [](const auto &entry) { return entry.url.ends_with("/get_record"); }) &&
-                  std::ranges::none_of(trace,
-                    [](const auto &entry) {
-                        return entry.responseBody.contains("UklGR") || entry.requestBody.contains("fixture-asr-key") ||
-                               entry.requestBody.contains("voice.wav");
-                    }),
+        require(std::ranges::any_of(trace,
+                  [](const auto &entry) { return entry.url.ends_with("/get_record") && entry.duration.has_value(); }),
+          "OneBot request duration was not traced");
+        require(std::ranges::none_of(trace,
+                  [](const auto &entry) {
+                      return entry.responseBody.contains("UklGR") || entry.requestBody.contains("fixture-asr-key") ||
+                             entry.requestBody.contains("voice.wav");
+                  }),
           "debug trace retained WAV bytes or ASR request details");
 
         for (const auto *file: {"too-long.amr", "oversized.amr", "broken.amr", "empty.amr", "failure.amr"}) {

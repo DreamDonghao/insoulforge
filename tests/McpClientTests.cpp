@@ -42,11 +42,12 @@ namespace {
             auto options = ClientOptions{.endpoint = endpoint, .headers = {{"X-API-Key", "fixture-key"}}};
             auto exchanges = std::vector<insoulforge::HttpTraceEntry>{};
             options.onHttpTrace = [&](drogon::HttpMethod method, std::string_view request, i32 status,
-                                    std::string_view response) {
+                                    std::string_view response, std::chrono::milliseconds duration) {
                 exchanges.push_back({.method = method == drogon::Delete ? "DELETE" : "POST",
                   .requestBody = std::string{request},
                   .status = status,
-                  .responseBody = std::string{response}});
+                  .responseBody = std::string{response},
+                  .duration = duration});
                 throw std::runtime_error("trace observer failure");
             };
             require(validateOptions(options).has_value(), "Custom API key header rejected");
@@ -98,6 +99,7 @@ namespace {
             require((co_await slow.initialize()).has_value(), "Slow client initialize failed");
             auto timeout = co_await slow.callTool("slow");
             require(!timeout && timeout.error().kind == ErrorKind::Transport, "Timeout did not fail");
+            require(exchanges.back().duration > std::chrono::milliseconds::zero(), "Timeout duration was not traced");
             require(
               exchanges.back().status == 0 && !exchanges.back().responseBody.empty(), "Transport error was not traced");
             require((co_await slow.close()).has_value(), "Timeout client close failed");
@@ -218,7 +220,7 @@ namespace {
             require(std::ranges::any_of(recorded,
                       [&](const auto &entry) {
                           const auto request = drogonmcp::Json::parse(entry.requestBody, nullptr, false);
-                          return entry.tag == "MCP:fixture" && entry.url == endpoint &&
+                          return entry.tag == "MCP:fixture" && entry.url == endpoint && entry.duration.has_value() &&
                                  entry.sessionId == insoulforge::SessionId::group("42") && entry.status == 200 &&
                                  request.is_object() && request.value("method", "") == "tools/call" &&
                                  entry.responseBody.find("hello") != std::string::npos;
@@ -321,6 +323,27 @@ namespace {
             auto controller = insoulforge::AdminController{};
             auto response = drogon::HttpResponsePtr{};
             const auto callback = [&response](const drogon::HttpResponsePtr &value) { response = value; };
+            traces.append({.tag = "fixture",
+              .method = "POST",
+              .url = endpoint,
+              .requestBody = "request payload",
+              .status = 200,
+              .responseBody = "response payload",
+              .sessionId = insoulforge::SessionId::group("42"),
+              .duration = std::chrono::milliseconds{1253}});
+            traces.append({.method = "WS"});
+            co_await controller.getHttpTraces(drogon::HttpRequest::newHttpRequest(), callback);
+            const auto entries = drogonmcp::Json::parse(response->body()).at("entries");
+            require(entries.at(0).at("durationMs").is_null() && entries.at(1).at("durationMs") == 1253,
+              "Trace list did not distinguish untimed and timed entries");
+            auto download = drogon::HttpRequest::newHttpRequest();
+            download->setParameter("id", entries.at(1).at("id").dump());
+            co_await controller.downloadHttpTrace(download, callback);
+            const auto downloaded = drogonmcp::Json::parse(response->body());
+            require(downloaded == entries.at(1), "Trace download differs from list entry");
+            require(downloaded.at("requestBody") == "request payload" &&
+                      downloaded.at("responseBody") == "response payload" && downloaded.at("sessionId") == "group:42",
+              "Trace serialization altered payloads or session ID");
             co_await controller.getMcpConfig(drogon::HttpRequest::newHttpRequest(), callback);
             auto configuration = drogonmcp::Json::parse(response->body());
             require(configuration["servers"].empty() && configuration["status"].empty() &&

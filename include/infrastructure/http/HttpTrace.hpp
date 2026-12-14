@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -22,6 +23,7 @@ namespace insoulforge {
         i32 status = 0;
         std::string responseBody;
         std::optional<SessionId> sessionId;
+        std::optional<std::chrono::milliseconds> duration;
     };
 
     /// @brief 保存最近 50 条 HttpUtil 和 MCP 请求及响应，供后台调试

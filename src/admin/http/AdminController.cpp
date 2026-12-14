@@ -1,6 +1,7 @@
 #include <charconv>
 #include <filesystem>
 #include <format>
+#include <utility>
 
 #include <drogon/MultiPart.h>
 
@@ -54,6 +55,21 @@ namespace {
         entry["peakRssBytes"] = sample.peakRssBytes ? json(*sample.peakRssBytes) : json(nullptr);
         entry["threads"] = sample.threads ? json(*sample.threads) : json(nullptr);
         return entry;
+    }
+
+    auto serializeHttpTrace(HttpTraceEntry entry) -> json {
+        auto item = json::object();
+        item["id"] = entry.id;
+        item["timestamp"] = std::move(entry.timestamp);
+        item["tag"] = std::move(entry.tag);
+        item["method"] = std::move(entry.method);
+        item["url"] = std::move(entry.url);
+        item["status"] = entry.status;
+        item["durationMs"] = entry.duration ? json(entry.duration->count()) : json(nullptr);
+        item["sessionId"] = entry.sessionId ? json(entry.sessionId->toString()) : json(nullptr);
+        item["requestBody"] = std::move(entry.requestBody);
+        item["responseBody"] = std::move(entry.responseBody);
+        return item;
     }
 
     auto parseQueryUInt64(const HttpRequestPtr &req, const std::string &name, u64 fallback = 0) -> u64 {
@@ -164,24 +180,8 @@ auto AdminController::getHttpTraces(HttpRequestPtr req, std::function<void(const
     json resp;
     resp["entries"] = json::array();
     resp["total"] = HttpTrace::instance().size();
-    for (auto &[id, timestamp, tag, method, url, requestBody, status, responseBody, sessionId]:
-      HttpTrace::instance().query(afterId, limit)) {
-        json item;
-        item["id"] = id;
-        item["timestamp"] = timestamp;
-        item["tag"] = tag;
-        item["method"] = method;
-        item["url"] = url;
-        item["status"] = status;
-        // 会话 ID 使用带类型的规范字符串
-        if (sessionId.has_value()) {
-            item["sessionId"] = sessionId->toString();
-        } else {
-            item["sessionId"] = nullptr;
-        }
-        item["requestBody"] = requestBody;
-        item["responseBody"] = responseBody;
-        resp["entries"].push_back(item);
+    for (auto &entry: HttpTrace::instance().query(afterId, limit)) {
+        resp["entries"].push_back(serializeHttpTrace(std::move(entry)));
     }
     callback(jsonResponse(resp));
     co_return;
@@ -197,7 +197,7 @@ auto AdminController::downloadHttpTrace(HttpRequestPtr req, std::function<void(c
         co_return;
     }
 
-    const auto entry = HttpTrace::instance().find(*id);
+    auto entry = HttpTrace::instance().find(*id);
     if (!entry) {
         auto response = jsonResponse(AdminResponse::failJson("请求记录不存在或已被清除"));
         response->setStatusCode(k404NotFound);
@@ -205,11 +205,7 @@ auto AdminController::downloadHttpTrace(HttpRequestPtr req, std::function<void(c
         co_return;
     }
 
-    const json document = {{"id", entry->id}, {"timestamp", entry->timestamp}, {"tag", entry->tag},
-      {"method", entry->method}, {"url", entry->url}, {"status", entry->status}, {"requestBody", entry->requestBody},
-      {"responseBody", entry->responseBody},
-      {"sessionId", entry->sessionId ? json(entry->sessionId->toString()) : json(nullptr)}};
-    auto response = jsonResponse(document);
+    auto response = jsonResponse(serializeHttpTrace(std::move(*entry)));
     response->addHeader("Content-Disposition", "attachment; filename=\"http-trace-" + std::to_string(*id) + ".json\"");
     callback(response);
     co_return;

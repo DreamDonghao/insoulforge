@@ -210,6 +210,7 @@ export interface HttpTraceEntry {
     tag: string
     method: string
     url: string
+    durationMs?: number | null
     /** 0 表示请求未得到响应（超时/异常） */
     status: number
     /** 规范会话 ID，形如 group:123 或 private:some-user，null 表示系统级请求 */

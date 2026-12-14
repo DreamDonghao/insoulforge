@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <format>
 #include <set>
@@ -55,7 +56,7 @@ namespace insoulforge {
           std::optional<SessionId> sessionId = std::nullopt) {
             options.onHttpTrace = [url = options.endpoint, tag = "MCP:" + serverName, sessionId](
                                     drogon::HttpMethod method, std::string_view request, i32 status,
-                                    std::string_view response) {
+                                    std::string_view response, std::chrono::milliseconds duration) {
                 HttpTrace::instance().append(HttpTraceEntry{
                   .tag = tag,
                   .method = method == drogon::Delete ? "DELETE" : "POST",
@@ -64,6 +65,7 @@ namespace insoulforge {
                   .status = status,
                   .responseBody = traceBody(response),
                   .sessionId = sessionId,
+                  .duration = duration,
                 });
             };
         }

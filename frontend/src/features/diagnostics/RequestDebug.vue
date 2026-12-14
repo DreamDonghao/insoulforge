@@ -89,6 +89,9 @@ const responseText = computed(() => pretty(selected.value?.responseBody))
 const statusClass = (status: number): string =>
     status === 0 ? 'st-none' : status < 400 ? 'st-ok' : 'st-err'
 
+const formatDuration = (ms: number): string =>
+    ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(2)} s`
+
 const statusText = (status: number): string =>
     status === 0 ? '无响应' : String(status)
 
@@ -244,6 +247,7 @@ onUnmounted(() => { disposed = true; ++loadVersion; controller?.abort(); window.
           <span class="row1">
             <span class="tid">#{{ e.id }}</span>
             <span class="time">{{ e.timestamp }}</span>
+            <span v-if="e.durationMs != null" class="duration">{{ formatDuration(e.durationMs) }}</span>
             <span :class="['chip', statusClass(e.status)]">{{ statusText(e.status) }}</span>
           </span>
           <span class="row2">
@@ -261,6 +265,7 @@ onUnmounted(() => { disposed = true; ++loadVersion; controller?.abort(); window.
         <template v-if="selected">
           <div class="detail-meta">
             <span :class="['chip', statusClass(selected.status)]">{{ statusText(selected.status) }}</span>
+            <span v-if="selected.durationMs != null">耗时 {{ selected.durationMs }} ms</span>
             <span>{{ selected.method }} {{ selected.url }}</span>
             <span>· {{ sessionLabel(selected.sessionId) }} · #{{ selected.id }} · {{ selected.timestamp }}</span>
             <button class="btn btn-secondary btn-sm download-button" type="button"
@@ -416,6 +421,12 @@ onUnmounted(() => { disposed = true; ++loadVersion; controller?.abort(); window.
   flex: 1;
   font-size: 12px;
   color: var(--text-light);
+}
+
+.duration {
+  white-space: nowrap;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .chip {
