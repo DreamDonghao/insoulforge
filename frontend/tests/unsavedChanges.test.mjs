@@ -476,3 +476,107 @@ test('MCP response body timeout releases navigation, preserves draft and require
   state.closeDialog()
   assert.equal(state.dialog, false)
 })
+
+test('model preset edits stay in the draft until the server accepts the preset list', async () => {
+  const original = {id: 'shared', name: 'Shared', baseUrl: 'https://example.org', apiKey: 'first'}
+  const presets = vue.reactive([original])
+  const state = mount('llm/LLMPresetForm', {presets, usage: new Map(),
+    onSaved: next => presets.splice(0, presets.length, ...next)})
+  state.draft[0].apiKey = 'second'
+  assert.equal(original.apiKey, 'first')
+  assert.ok([...guards][0].dirty())
+  globalThis.fetch = async () => response({success: false, error: '预设无效'})
+  await state.save()
+  assert.match(state.error, /预设无效/)
+  assert.equal(original.apiKey, 'first')
+  assert.equal(state.draft[0].apiKey, 'second')
+  globalThis.fetch = async (url, options) => {
+    assert.equal(url, '/admin/api/llm-config')
+    assert.deepEqual(JSON.parse(options.body), {name: 'presets', presets: [{...original, apiKey: 'second'}]})
+    return response({success: true})
+  }
+  await state.save()
+  assert.equal(presets[0].apiKey, 'second')
+  assert.equal(state.dirty, false)
+})
+
+test('copying and seeding model presets create independently editable presets and protect linked presets from removal', async () => {
+  const original = {id: 'shared', name: 'Shared', baseUrl: 'https://example.org', apiKey: 'first',
+    model: 'chat', path: '/chat', proxyEnabled: true, proxyUrl: 'http://proxy.example.org'}
+  const state = mount('llm/LLMPresetForm', {presets: [original], usage: new Map([['shared', ['回复生成']]])})
+  state.removePreset(0)
+  assert.equal(state.draft.length, 1)
+  state.draft[0].apiKey = 'updated'
+  const focus = []
+  state.modelInput = {focus: () => focus.push('focus'), select: () => focus.push('select')}
+  await state.copyPreset(0)
+  assert.deepEqual(focus, ['focus', 'select'])
+  const copy = state.draft[1]
+  assert.equal(state.activeIndex, 1)
+  assert.deepEqual({...copy, id: original.id, name: original.name}, {...original, apiKey: 'updated'})
+  copy.model = 'reasoning'
+  await state.copyPreset(0)
+  assert.equal(state.draft[0].model, 'chat')
+  assert.equal(state.draft[2].model, 'reasoning')
+  await state.addPreset({name: 'Shared', model: 'flash', baseUrl: 'https://example.org', apiKey: 'seed-key'})
+  assert.equal(state.draft.at(-1).name, 'Shared 2')
+  assert.equal(new Set(state.draft.map(item => item.id)).size, 4)
+  assert.equal(new Set(state.draft.map(item => item.name)).size, 4)
+  state.removePreset(1)
+  assert.equal(state.draft.length, 3)
+  assert.equal(state.dirty, true)
+})
+
+test('saving a preset from a slot keeps the model draft, custom path and existing presets', async () => {
+  const existing = {id: 'old', name: 'chat', baseUrl: 'https://example.org', apiKey: 'old-key'}
+  globalThis.fetch = async url => url.endsWith('stats') ? response({stats: {}}) : response({routerLlm: [], presets: [existing]})
+  const page = mount('llm/LLMConfig')
+  await flush()
+  page.selectCategory('executor')
+  const model = mount('llm/LLMModelForm', {name: 'executor', initialModels: [{model: 'chat', apiKey: 'key',
+    baseUrl: 'https://example.org', path: '/v1/custom', temperature: 0.5, maxTokens: 500}]})
+  model.activeConfig.temperature = 0.8
+  model.activeConfig.maxTokens = 4096
+  page.presetSlot = model.activeConfig
+  const dialog = mount('llm/LLMPresetForm', {presets: page.presets, usage: new Map(),
+    initialSeed: {...page.presetSlot, name: 'chat'}, onSaved: page.presetCreated})
+  page.presetDialog = dialog
+  assert.equal(dialog.dirty, false)
+  assert.equal(dialog.activePreset.name, 'chat 2')
+  assert.equal(dialog.activePreset.path, '/v1/custom')
+  dialog.activePreset.name = 'chat'
+  await dialog.save()
+  assert.match(dialog.errors['preset-0-name'], /重复/)
+  dialog.activePreset.name = 'custom'
+  page.closePresetDialog()
+  assert.ok(page.presetSlot)
+  globalThis.fetch = async () => response({success: false, error: '保存失败'})
+  await dialog.save()
+  assert.equal(model.activeConfig.presetId, undefined)
+  assert.equal(dialog.activePreset.name, 'custom')
+  let sent
+  globalThis.fetch = async (_, options) => {
+    sent = JSON.parse(options.body)
+    return response({success: true})
+  }
+  await dialog.save()
+  assert.equal(page.presetSlot, null)
+  assert.deepEqual(sent.presets[0], existing)
+  assert.equal(sent.presets[1].path, '/v1/custom')
+  assert.equal(model.activeConfig.presetId, sent.presets[1].id)
+  assert.equal(model.activeConfig.temperature, 0.8)
+  assert.equal(model.activeConfig.maxTokens, 4096)
+  assert.equal(model.dirty, true)
+  assert.equal(page.activeRole, 'executor')
+})
+
+test('save as preset can leave the current slot independent', async () => {
+  let selectedId = 'unexpected'
+  const dialog = mount('llm/LLMPresetForm', {presets: [], usage: new Map(),
+    initialSeed: {name: 'chat', apiKey: 'key', baseUrl: 'https://example.org'},
+    onSaved: (_, id) => { selectedId = id }})
+  dialog.usePreset = false
+  globalThis.fetch = async () => response({success: true})
+  await dialog.save()
+  assert.equal(selectedId, undefined)
+})

@@ -203,3 +203,56 @@ test('all model forms show and save independent request timeout and retry settin
     } finally { view.dispose() }
   }
 })
+
+test('linked slots submit a preset reference, support detaching to manual copy, and can unlink cleanly', async () => {
+  const view = form('executor', {}, {
+    presets: [{id: 'shared', name: 'Shared', apiKey: 'preset-secret', baseUrl: 'https://example.org', path: '/chat', model: 'preset-chat'}]
+  })
+  try {
+    view.state.choosePreset({target: {value: 'shared'}})
+    const html = await view.html()
+    assert.ok(html.includes('https://example.org/chat') && !html.includes('fixture'))
+    await view.state.saveLLMConfig()
+    const slot = view.requests[0].body.models[0]
+    assert.equal(slot.presetId, 'shared')
+    for (const key of ['apiKey', 'baseUrl', 'proxyEnabled', 'proxyUrl']) assert.ok(!(key in slot))
+
+    view.state.detachPresetToManual()
+    assert.equal(view.state.activeConfig.presetId, undefined)
+    assert.equal(view.state.activeConfig.apiKey, 'preset-secret')
+    assert.equal(view.state.activeConfig.baseUrl, 'https://example.org')
+    assert.equal(view.state.activeConfig.path, '/chat')
+    assert.equal(view.state.activeConfig.model, 'preset-chat')
+    assert.ok((await view.html()).includes('API 密钥'))
+
+    view.state.choosePreset({target: {value: 'shared'}})
+    await view.state.saveLLMConfig()
+    view.state.choosePreset({target: {value: ''}})
+    assert.ok((await view.html()).includes('API 密钥'))
+    view.state.activeConfig.apiKey = 'manual'
+    await view.state.saveLLMConfig()
+    assert.equal(view.requests[2].body.models[0].apiKey, 'manual')
+    assert.ok(!('presetId' in view.requests[2].body.models[0]))
+  } finally {
+    view.dispose()
+  }
+})
+
+test('preset model takes precedence without erasing the local model', async () => {
+  const view = form('executor', {model: 'local', presetId: 'shared'}, {
+    presets: [{id: 'shared', name: 'Shared', model: 'shared-chat', baseUrl: 'https://example.org', apiKey: 'k'}]
+  })
+  try {
+    const html = await view.html()
+    assert.ok(html.includes('Shared · shared-chat'))
+    assert.ok(!html.includes('id="model-executor-0-model"'))
+    assert.equal(view.state.slotBadgeText(view.state.activeConfig), 'shared-chat')
+    await view.state.saveLLMConfig()
+    assert.equal(view.requests[0].body.models[0].model, 'local')
+    view.props.presets[0].model = ''
+    assert.equal(view.state.slotBadgeText(view.state.activeConfig), 'local')
+    assert.ok((await view.html()).includes('id="model-executor-0-model"'))
+  } finally {
+    view.dispose()
+  }
+})

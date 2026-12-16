@@ -6,6 +6,7 @@
 #include <cmath>
 #include <format>
 #include <limits>
+#include <set>
 #include <stdexcept>
 
 #include <drogon/HttpClient.h>
@@ -29,7 +30,7 @@ namespace insoulforge {
             for (const auto &[key, field]: value.items()) {
                 constexpr std::array floatFields{
                   "temperature", "topP", "minConfidence", "longTermRecallThreshold", "longTermInjectThreshold"};
-                constexpr std::array stringFields{"apiKey", "baseUrl", "path", "model", "reasoningEffort",
+                constexpr std::array stringFields{"presetId", "apiKey", "baseUrl", "path", "model", "reasoningEffort",
                   "accessToken", "oneBotTransport", "qqHttpHost", "qqWebSocketHost", "botName", "proxyUrl"};
                 constexpr std::array integerFields{"maxTokens", "contextWindowLimit", "memorySummaryTriggerCount",
                   "memorySummaryBatchSize", "memorySummaryContextCount", "conversationSummaryMaxChars",
@@ -117,6 +118,19 @@ namespace insoulforge {
             return {};
         }
 
+        auto validateProxy(const json &model, std::string_view label) -> std::expected<void, ConfigError> {
+            if (getBool(model, "proxyEnabled")) {
+                try {
+                    // Drogon 在构造时解析代理地址，发送请求时才建立连接。
+                    drogon::HttpClient::newHttpClientWithProxy("http://localhost", trim(getStr(model, "proxyUrl")));
+                } catch (const std::invalid_argument &) {
+                    return std::unexpected(ConfigError{.type = ConfigErrorType::InvalidArgument,
+                      .message = std::format("{} 的代理地址必须为 http://主机[:端口]", label)});
+                }
+            }
+            return {};
+        }
+
         void loadApiFields(const json &cfg, LLMApiConfig &apiConfig) {
             apiConfig.apiKey = trim(getStr(cfg, "apiKey"));
             apiConfig.baseUrl = trim(getStr(cfg, "baseUrl"));
@@ -154,10 +168,38 @@ namespace insoulforge {
     }
 
     auto Config::loadValues(const json &value) -> std::expected<void, ConfigError> {
-        const auto &llm = value.at("llm");
+        auto llm = value.at("llm");
         if (!llm.is_object()) {
             return std::unexpected(
               ConfigError{.type = ConfigErrorType::InvalidArgument, .message = "llm 配置必须是 JSON 对象"});
+        }
+        const auto &presets = llm.at("presets");
+        if (!presets.is_array()) {
+            return std::unexpected(
+              ConfigError{.type = ConfigErrorType::InvalidArgument, .message = "模型预设必须为数组"});
+        }
+        std::set<std::string> ids, names;
+        for (const auto &preset: presets) {
+            if (auto result = validateFields(preset); !result) {
+                return result;
+            }
+            const auto id = trim(getStr(preset, "id"));
+            const auto name = trim(getStr(preset, "name"));
+            const auto url = trim(getStr(preset, "baseUrl", ""));
+            if (!preset.contains("id") || !preset.at("id").is_string() || !preset.contains("name") ||
+                !preset.at("name").is_string() || id.empty() || name.empty() || !ids.insert(id).second ||
+                !names.insert(name).second) {
+                return std::unexpected(
+                  ConfigError{.type = ConfigErrorType::InvalidArgument, .message = "模型预设标识和名称不能为空或重复"});
+            }
+            if ((!url.starts_with("https://") && !url.starts_with("http://")) ||
+                trim(getStr(preset, "apiKey", "")).empty()) {
+                return std::unexpected(ConfigError{.type = ConfigErrorType::InvalidArgument,
+                  .message = std::format("请填写模型预设“{}”的 HTTP(S) 接口地址和 API 密钥", name)});
+            }
+            if (auto result = validateProxy(preset, name); !result) {
+                return result;
+            }
         }
         if (llm.contains("routerJevEnabled") && !llm.at("routerJevEnabled").is_boolean()) {
             return std::unexpected(
@@ -176,23 +218,35 @@ namespace insoulforge {
             }
         }
         for (const auto *role: kLlmRoles) {
-            const auto &models = llm.at(role);
+            auto &models = llm.at(role);
             if (!models.is_array() || models.empty() || models.size() > kMaxModelsPerRole) {
                 return std::unexpected(ConfigError{.type = ConfigErrorType::InvalidArgument,
                   .message = std::format("{} 必须包含 1～{} 项模型配置", role, kMaxModelsPerRole)});
             }
-            for (const auto &model: models) {
+            for (auto &model: models) {
                 if (auto result = validateFields(model); !result) {
                     return result;
                 }
-                if (getBool(model, "proxyEnabled")) {
-                    try {
-                        // Drogon 在构造时解析代理地址，发送请求时才建立连接。
-                        drogon::HttpClient::newHttpClientWithProxy("http://localhost", trim(getStr(model, "proxyUrl")));
-                    } catch (const std::invalid_argument &) {
+                if (model.contains("presetId")) {
+                    const auto id = trim(getStr(model, "presetId"));
+                    const auto preset =
+                      std::ranges::find_if(presets, [&](const json &entry) { return trim(getStr(entry, "id")) == id; });
+                    if (preset == presets.end()) {
                         return std::unexpected(ConfigError{.type = ConfigErrorType::InvalidArgument,
-                          .message = std::format("{} 的代理地址必须为 http://主机[:端口]", role)});
+                          .message = std::format("{} 引用的模型预设不存在，请先解除关联再删除", role)});
                     }
+                    model["apiKey"] = preset->at("apiKey");
+                    model["baseUrl"] = preset->at("baseUrl");
+                    model["proxyEnabled"] = getBool(*preset, "proxyEnabled", false);
+                    model["proxyUrl"] = getStr(*preset, "proxyUrl", "");
+                    if (std::string_view(role) != "asr" && !trim(getStr(*preset, "model")).empty()) {
+                        model["model"] = preset->at("model");
+                    }
+                    if (!trim(getStr(*preset, "path", "")).empty()) {
+                        model["path"] = preset->at("path");
+                    }
+                } else if (auto result = validateProxy(model, role); !result) {
+                    return result;
                 }
                 if (std::string_view(role) == "asr" && !trim(getStr(model, "apiKey")).empty()) {
                     const auto url = trim(getStr(model, "baseUrl"));
@@ -555,7 +609,15 @@ namespace insoulforge {
         Config next;
         return ConfigStore::saveLLMConfig(name, value, [&next](const json &stored) -> std::expected<void, ConfigError> {
             return next.loadValues(stored);
-        }).transform([this, &next, &name] -> void { applyLLMValues(name, next); });
+        }).transform([this, &next, &name] -> void {
+            if (name == "presets") {
+                for (const auto *role: kLlmRoles) {
+                    applyLLMValues(role, next);
+                }
+            } else {
+                applyLLMValues(name, next);
+            }
+        });
     }
 
     auto Config::saveQQConfig(const json &value) -> std::expected<void, ConfigError> {

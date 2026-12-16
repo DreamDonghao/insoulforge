@@ -10,6 +10,7 @@
 
 #include <cassert>
 
+#include <infrastructure/CommonUtil.hpp>
 #include <infrastructure/NumericTypes.hpp>
 #include <infrastructure/config/Config.hpp>
 #include <infrastructure/config/ConfigMigration.hpp>
@@ -108,7 +109,7 @@ namespace insoulforge::ConfigStore {
         }
 
         auto defaultConfig() -> json {
-            json llm = {{"routerJevEnabled", false}};
+            json llm = {{"routerJevEnabled", false}, {"presets", json::array()}};
             llm["routerJevActionCriteria"] = {
               {"skip", "值得回应的内容已全部被回复覆盖，或仅剩广告、刷屏、无实质内容的表情复读及不宜插入的群友互聊"},
               {"reply",
@@ -200,12 +201,13 @@ namespace insoulforge::ConfigStore {
         }
 
         auto isStrictField(const std::string_view key) -> bool {
-            constexpr std::array strictKeys{"personCompressionTriggerTokens", "personCompressionTargetTokens",
-              "timeoutSeconds", "maxRetries", "proxyEnabled", "proxyUrl", "affinityEnabled", "routerWindowSize",
-              "routerJevEnabled", "routerJevActionCriteria", "conversationSummaryMaxChars",
-              "conversationSummaryMaxCount", "personMemoryEntryMaxChars", "longTermMemoryEntryMaxChars",
-              "personProfileEntryMaxChars", "personProfileMaxChars", "personRelationshipEntryMaxChars",
-              "personRelationshipMaxChars", "personInteractionEntryMaxChars", "personInteractionMaxChars"};
+            constexpr std::array strictKeys{"presets", "personCompressionTriggerTokens",
+              "personCompressionTargetTokens", "timeoutSeconds", "maxRetries", "proxyEnabled", "proxyUrl",
+              "affinityEnabled", "routerWindowSize", "routerJevEnabled", "routerJevActionCriteria",
+              "conversationSummaryMaxChars", "conversationSummaryMaxCount", "personMemoryEntryMaxChars",
+              "longTermMemoryEntryMaxChars", "personProfileEntryMaxChars", "personProfileMaxChars",
+              "personRelationshipEntryMaxChars", "personRelationshipMaxChars", "personInteractionEntryMaxChars",
+              "personInteractionMaxChars"};
             return std::ranges::find(strictKeys, key) != strictKeys.end();
         }
 
@@ -288,6 +290,31 @@ namespace insoulforge::ConfigStore {
             return fileState.content[std::string(section)];
         }
 
+        auto normalizePresetIds(json &llm) -> bool {
+            bool changed = false;
+            const auto normalize = [&](json &items, const char *key) -> void {
+                if (!items.is_array()) {
+                    return;
+                }
+                for (auto &item: items) {
+                    const auto it = item.find(key);
+                    if (it == item.end() || !it->is_string()) {
+                        continue;
+                    }
+                    const auto id = trim(it->get_ref<const std::string &>());
+                    if (*it != id) {
+                        *it = id;
+                        changed = true;
+                    }
+                }
+            };
+            normalize(llm.at("presets"), "id");
+            for (const auto *role: kLlmRoles) {
+                normalize(llm.at(role), "presetId");
+            }
+            return changed;
+        }
+
         auto saveSection(const std::string_view section, json content, const ConfigValidator &validate)
           -> std::expected<void, ConfigError> {
             if (!content.is_object()) {
@@ -300,6 +327,9 @@ namespace insoulforge::ConfigStore {
             auto nextConfig = fileState.content;
             nextConfig[std::string(section)] = std::move(content);
             applyDefaults(nextConfig, defaultConfig());
+            if (section == "llm") {
+                normalizePresetIds(nextConfig.at("llm"));
+            }
             if (auto result = validate(nextConfig); !result) {
                 return result;
             }
@@ -359,6 +389,15 @@ namespace insoulforge::ConfigStore {
             persisted.erase("enabled");
             if (name != "routerJev") {
                 persisted.erase("minConfidence");
+            }
+            if (persisted.contains("presetId")) {
+                if (trim(getStr(persisted, "presetId")).empty()) {
+                    persisted.erase("presetId");
+                } else {
+                    for (const auto *key: {"apiKey", "baseUrl", "proxyEnabled", "proxyUrl"}) {
+                        persisted.erase(key);
+                    }
+                }
             }
             return persisted;
         }
@@ -422,6 +461,7 @@ namespace insoulforge::ConfigStore {
             }
         }
 
+        needsWrite = normalizePresetIds(config.at("llm")) || needsWrite;
         needsWrite = normalizeExecutionConfig(config) || needsWrite;
         if (auto result = validate(config); !result) {
             return result;
@@ -447,6 +487,11 @@ namespace insoulforge::ConfigStore {
 
     auto saveLLMConfig(const std::string &name, const json &config, const ConfigValidator &validate)
       -> std::expected<void, ConfigError> {
+        if (name == "presets" && config.is_object() && config.contains("presets")) {
+            auto llm = getSection("llm");
+            llm["presets"] = config.at("presets");
+            return saveSection("llm", std::move(llm), validate);
+        }
         if (!isValidRoleName(name)) {
             return std::unexpected(
               ConfigError{.type = ConfigErrorType::InvalidArgument, .message = "未知的模型角色名称: " + name});

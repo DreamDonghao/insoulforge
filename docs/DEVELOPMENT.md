@@ -496,6 +496,8 @@ Router Jev 默认指向 OpenRouter Decisions API，`llm.routerJevEnabled` 默认
 可在管理后台修改并即时更新运行时配置。启动时若文件不存在则创建默认配置；若
 JSON 损坏则备份为 `config.json.broken.<时间戳>` 后重建；缺失或类型不匹配的字段会补默认值并回写。管理后台保存时先写入临时文件，再原子替换原文件。
 
+模型预设保存在 `llm.presets`。启动时将旧版 `llm.sources` 合并到预设列表，将槽位 `sourceId` 迁移为 `presetId`，已有 `presetId` 优先。无预设时默认补空数组。加载与保存时统一去掉预设 ID 和引用 ID 的首尾空白，校验通过后才写入文件。`GET /admin/api/llm-configs` 返回预设列表和各用途的原始配置。通过 `POST /admin/api/llm-config` 提交 `{"name":"presets","presets":[...]}` 整体保存预设列表。每项包含唯一的 `id` 与非空且不重复的 `name`、`apiKey`、`baseUrl`，以及选填的 `model`、`path`、`proxyEnabled`、`proxyUrl`。复制预设或从已有模型槽位提取预设时，前端生成独立的标识和不重复名称。提取弹窗保留当前请求路径，保存时只提交预设列表。选择使用新预设会更新当前槽位草稿，保存模型配置后关联生效。模型通过 `presetId` 关联预设，省略该字段时使用独立配置。加载时解析引用：除语音识别外，预设的非空 `model` 优先于各用途保存的模型名称；非空预设 `path` 优先于模型路径，图片编辑路径仍由模型指定。保存预设时校验所有引用，拒绝删除仍在使用的预设，写入成功后更新所有用途的运行时配置。
+
 Router Jev 的候选节点共用 `llm.routerJevActionCriteria`。旧配置缺少该对象时补入原有的默认文案。后台读取 `GET /admin/api/llm-configs`，通过 `POST /admin/api/llm-config` 保存 Router Jev 时可提交 `actionCriteria`，包含 `skip`、`reply` 和 `unclear` 三条非空字符串。省略对象会保留已保存的文案。成功保存后，后续 Jev 请求将文案用于 `questions.action.criteria`，并将其中的 `{botName}` 替换为当前机器人名称。
 
 所有模型角色均按各自的候选数组索引顺序（`0, 1, 2...`）依次尝试：首项模型在耗尽自身 `maxRetries` 或上层业务内容解析失败后自动切换到第二项，再失败切换到第三项，未配置完整的槽位自动跳过；新增备用槽位默认 `maxRetries = 0` 以避免串行重试延迟叠加。对 `executor` 而言，单轮降级不额外消耗工具迭代轮数、不重复执行已完成工具，下一轮仍从首项模型开始；对 `memory` 维护任务，收到取消信号后立即中止，不会继续切换到后续备用模型；对 `image` 描述缓存，任意已配置候选模型的成功缓存均可直接复用。

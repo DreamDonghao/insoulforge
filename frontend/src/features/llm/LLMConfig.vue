@@ -4,20 +4,23 @@
  * @brief LLM 配置管理组件（含 Router LLM / Router Jev 双通道、优先级模型队列与稳定性统计）
  */
 import {computed, inject, onMounted, reactive, ref, type Ref} from 'vue'
-import type {ApiResponse, LLMConfig, LLMConfigsPayload, LLMRoleName, ModelSlotStats, RouterJevActionCriteria} from '../../vite-env'
+import type {ApiResponse, LLMConfig, LLMConfigsPayload, LLMPreset, LLMRoleName, ModelSlotStats, RouterJevActionCriteria} from '../../vite-env'
 
 import {confirmDiscard} from '../../composables/useUnsavedChanges'
 import {useAdminWebSocket} from '../../composables/useAdminWebSocket'
 import {useCoalescedRefresh} from '../../composables/useCoalescedRefresh'
+import ModalDialog from '../../components/ModalDialog.vue'
 import RequestError from '../../components/RequestError.vue'
 import {requestJson, requestError} from '../../utils/api'
+import LLMPresetForm from './LLMPresetForm.vue'
 import LLMModelForm from './LLMModelForm.vue'
 import SlidingTabs from '../../components/SlidingTabs.vue'
 
 const showToast = inject<(msg: string, isError?: boolean) => void>('showToast')
 
-const llmCategories = ['router', 'executor', 'executorThinking', 'image', 'asr', 'imageGeneration', 'memory', 'embedding'] as const
+const llmCategories = ['presets', 'router', 'executor', 'executorThinking', 'image', 'asr', 'imageGeneration', 'memory', 'embedding'] as const
 const llmLabels: Record<string, string> = {
+  presets: '模型预设',
   router: '回复决策',
   executor: '回复生成',
   executorThinking: '深度思考',
@@ -52,7 +55,24 @@ const activeRole = computed<LLMRoleName>(() =>
   selectedCategory.value === 'router' ? selectedRouterChannel.value : (selectedCategory.value as LLMRoleName)
 )
 
-const modelForm = ref<InstanceType<typeof LLMModelForm> | null>(null)
+const presets = ref<LLMPreset[]>([])
+const presetSlot = ref<LLMConfig | null>(null)
+const presetDialog = ref<{dirty: boolean, saving: boolean} | null>(null)
+const modelForm = ref<{dirty: boolean, saving: boolean} | null>(null)
+const presetUsage = computed(() => {
+  const usage = new Map<string, string[]>()
+  for (const [role, models] of Object.entries(llmConfigs)) {
+    if (!models) continue
+    const roleLabel = llmLabels[role] ?? (role === 'routerJev' ? 'Router Jev' : 'Router LLM')
+    models.forEach((model, index) => {
+      if (!model.presetId) return
+      const labels = usage.get(model.presetId) ?? []
+      labels.push(models.length > 1 ? `${roleLabel} · 模型${index + 1}` : roleLabel)
+      usage.set(model.presetId, labels)
+    })
+  }
+  return usage
+})
 const canSwitchModel = (): boolean => {
   if (modelForm.value?.saving) {
     showToast?.('正在保存，请等待完成后再切换', true)
@@ -64,6 +84,20 @@ const canSwitchModel = (): boolean => {
 const selectCategory = (name: string): void => {
   if (name === selectedCategory.value || !canSwitchModel()) return
   selectedCategory.value = name
+}
+
+const closePresetDialog = (): void => {
+  if (presetDialog.value?.saving) {
+    showToast?.('正在保存预设，请等待完成后再关闭', true)
+    return
+  }
+  if (confirmDiscard(presetDialog.value?.dirty ?? false)) presetSlot.value = null
+}
+
+const presetCreated = (items: LLMPreset[], selectedId?: string): void => {
+  presets.value = items
+  if (selectedId && presetSlot.value) presetSlot.value.presetId = selectedId
+  presetSlot.value = null
 }
 
 const selectRouterChannel = (channel: 'routerLlm' | 'routerJev'): void => {
@@ -109,6 +143,7 @@ const loadConfigs = async (): Promise<void> => {
     if (!data || Array.isArray(data) || typeof data !== 'object' || !Array.isArray(data.routerLlm)) {
       throw new Error('模型配置数据无效')
     }
+    presets.value = data.presets ?? []
     routerJevEnabled.value = Boolean(data.routerJevEnabled)
     routerJevActionCriteria.value = data.routerJevActionCriteria
     const roles: LLMRoleName[] = ['routerLlm', 'routerJev', 'executor', 'executorThinking', 'image', 'asr', 'imageGeneration', 'memory', 'embedding']
@@ -176,14 +211,18 @@ const clearRoleStats = async (slotIndex: number | null): Promise<void> => {
   <div>
     <div class="page-header">
       <h1 class="page-title">模型配置</h1>
-      <p class="page-subtitle">配置各功能的模型队列与请求参数</p>
+      <p class="page-subtitle">管理可复用的模型预设，配置各功能的候选模型队列与请求参数</p>
     </div>
 
     <RequestError :message="loadError" :busy="loading" @retry="loadConfigs"/>
     <p v-if="loading" role="status">加载中…</p>
     <SlidingTabs v-if="!loadError && !loading" :model-value="selectedCategory" @update:model-value="selectCategory" :items="modelTabs" label="模型功能" id-prefix="model-config">
       <template #panel>
-        <div :key="selectedCategory" class="model-panel">
+        <div v-if="selectedCategory === 'presets'" class="model-panel">
+          <LLMPresetForm ref="modelForm" :presets="presets" :usage="presetUsage"
+                         @saved="presets = $event"/>
+        </div>
+        <div v-else :key="selectedCategory" class="model-panel">
           <div class="role-toolbar">
             <fieldset v-if="selectedCategory === 'router'" class="router-channel-group" :disabled="modelForm?.saving">
               <legend class="sr-only">Router 决策通道</legend>
@@ -198,20 +237,47 @@ const clearRoleStats = async (slotIndex: number | null): Promise<void> => {
             <p class="form-hint role-hint">{{ roleUsages[activeRole] }}</p>
           </div>
           <LLMModelForm v-if="llmConfigs[activeRole]" :key="activeRole" ref="modelForm"
-                        :name="activeRole" :initial-models="llmConfigs[activeRole]"
+                        :name="activeRole" :presets="presets" :initial-models="llmConfigs[activeRole]"
                         :initial-enabled="routerJevEnabled"
                         :initial-action-criteria="routerJevActionCriteria"
                         :role-stats="requestStats[activeRole]"
                         :clearing-stats="clearingStats"
                         @saved="updateConfig"
-                        @clear-stats="clearRoleStats"/>
+                        @clear-stats="clearRoleStats"
+                        @manage-presets="selectCategory('presets')"
+                        @create-preset-from-slot="presetSlot = $event"/>
         </div>
       </template>
     </SlidingTabs>
+    <ModalDialog v-if="presetSlot" class="preset-overlay" labelledby="preset-dialog-title" @close="closePresetDialog">
+      <div class="preset-dialog">
+        <h2 id="preset-dialog-title">保存为模型预设</h2>
+        <LLMPresetForm ref="presetDialog" :presets="presets" :usage="presetUsage"
+                       :initial-seed="{...presetSlot, name: activeRole === 'asr' ? '' : presetSlot.model,
+                                       model: activeRole === 'asr' ? '' : presetSlot.model}"
+                       @cancel="closePresetDialog" @saved="presetCreated"/>
+      </div>
+    </ModalDialog>
   </div>
 </template>
 
 <style scoped>
+.preset-overlay {
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 45%);
+}
+.preset-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(680px, 94vw);
+  max-height: 92dvh;
+  background: var(--card-bg);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+.preset-dialog h2 { margin: 0; padding: 20px 24px 0; font-size: 18px; }
+
 .model-panel {
   animation: model-panel-enter 160ms ease-out;
 }

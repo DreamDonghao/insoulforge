@@ -1,5 +1,5 @@
 import {computed, inject, onMounted, onUnmounted, reactive, ref, type Ref} from 'vue'
-import type {LLMConfig, QQConfig} from '../../../vite-env'
+import type {LLMConfig, LLMPreset, QQConfig} from '../../../vite-env'
 import {useToast} from '../../../composables/useToast'
 import {useAdminWebSocket} from '../../../composables/useAdminWebSocket'
 import {useCoalescedRefresh} from '../../../composables/useCoalescedRefresh'
@@ -254,27 +254,35 @@ const maxDayTotal = computed(() => {
 
 // ---- 数据加载 ----
 
-const summarizeRoleModels = (role: string, items: unknown, routerJevEnabled: boolean): string => {
+const summarizeRoleModels = (role: string, items: unknown, routerJevEnabled: boolean, presets: LLMPreset[]): string => {
   if (role === 'routerJev' && !routerJevEnabled) return '未启用'
   if (!Array.isArray(items)) return ''
   const labels: string[] = []
   for (const raw of items) {
     if (!raw || typeof raw !== 'object') continue
     const cfg = raw as Partial<LLMConfig>
-    const hasUrlAndPath = Boolean(cfg.baseUrl?.trim() && cfg.path?.trim())
+    const preset = cfg.presetId ? presets.find(item => item.id === cfg.presetId) : undefined
+    const baseUrl = (preset ?? cfg).baseUrl?.trim()
+    const apiKey = (preset ?? cfg).apiKey?.trim()
+    const hasUrlAndPath = Boolean(baseUrl && (preset?.path?.trim() || cfg.path?.trim()))
     if (role === 'asr') {
-      if (cfg.apiKey?.trim() && hasUrlAndPath) {
-        try {
-          labels.push(new URL(cfg.baseUrl!.trim()).host)
-        } catch {
-          labels.push('已配置')
+      if (apiKey && hasUrlAndPath) {
+        if (preset?.name?.trim()) {
+          labels.push(preset.name.trim())
+        } else {
+          try {
+            labels.push(new URL(baseUrl!).host)
+          } catch {
+            labels.push('已配置')
+          }
         }
       }
       continue
     }
     const requiresKey = role === 'routerJev' || role === 'imageGeneration'
-    if (hasUrlAndPath && cfg.model?.trim() && (!requiresKey || cfg.apiKey?.trim())) {
-      labels.push(cfg.model.trim())
+    const model = preset?.model?.trim() || cfg.model?.trim()
+    if (hasUrlAndPath && model && (!requiresKey || apiKey)) {
+      labels.push(model)
     }
   }
   if (labels.length === 0) return ''
@@ -286,8 +294,9 @@ const loadLLMModels = async (): Promise<void> => {
     const data = await readData<Record<string, unknown>>('/admin/api/llm-configs', signal)
     if (!data || Array.isArray(data) || typeof data !== 'object') throw new Error('模型配置数据无效')
     const jevEnabled = Boolean(data.routerJevEnabled)
+    const presets = Array.isArray(data.presets) ? data.presets : []
     llmModels.value = Object.fromEntries(
-      llmOrder.map(role => [role, summarizeRoleModels(role, data[role], jevEnabled)])
+      llmOrder.map(role => [role, summarizeRoleModels(role, data[role], jevEnabled, presets)])
     )
   })
   llmLoading.value = false

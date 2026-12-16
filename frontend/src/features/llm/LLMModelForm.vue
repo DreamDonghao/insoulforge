@@ -5,12 +5,13 @@ import FieldError from '../../components/FieldError.vue'
 import FieldHelp from '../../components/FieldHelp.vue'
 import {I32_MAX, numberError} from '../../utils/validation'
 import {useUnsavedChanges} from '../../composables/useUnsavedChanges'
-import type {ApiResponse, LLMConfig, ModelSlotStats, RouterJevActionCriteria} from '../../vite-env'
+import type {ApiResponse, LLMConfig, LLMPreset, ModelSlotStats, RouterJevActionCriteria} from '../../vite-env'
 
 const MAX_MODELS_PER_ROLE = 10
 
 const props = defineProps<{
   name: string
+  presets?: LLMPreset[]
   initialModels?: LLMConfig[]
   initialConfig?: LLMConfig
   initialEnabled?: boolean
@@ -22,6 +23,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   saved: [name: string, models: LLMConfig[], enabled?: boolean, actionCriteria?: RouterJevActionCriteria]
   clearStats: [slotIndex: number | null]
+  managePresets: []
+  createPresetFromSlot: [slot: LLMConfig]
 }>()
 
 const showToast = inject<(msg: string, isError?: boolean) => void>('showToast')
@@ -91,6 +94,30 @@ const criteriaFieldId = (key: keyof RouterJevActionCriteria): string => `model-r
 const activeSlot = ref<number>(0)
 
 const activeConfig = computed<LLMConfig>(() => models.value[activeSlot.value] ?? models.value[0])
+
+const presetFor = (cfg: LLMConfig): LLMPreset | undefined => props.presets?.find(preset => preset.id === cfg.presetId)
+const activePreset = computed(() => presetFor(activeConfig.value))
+const hasPendingManualCleanup = computed(() =>
+  Boolean(activePreset.value && (activeConfig.value.apiKey?.trim() || activeConfig.value.baseUrl?.trim()))
+)
+const choosePreset = (event: Event): void => {
+  showApiKey.value = false
+  const id = (event.target as HTMLSelectElement).value
+  if (id) activeConfig.value.presetId = id
+  else delete activeConfig.value.presetId
+}
+const detachPresetToManual = (): void => {
+  const preset = activePreset.value
+  if (!preset) return
+  showApiKey.value = false
+  activeConfig.value.apiKey = preset.apiKey ?? ''
+  activeConfig.value.baseUrl = preset.baseUrl ?? ''
+  if (preset.path?.trim()) activeConfig.value.path = preset.path.trim()
+  if (props.name !== 'asr' && preset.model?.trim()) activeConfig.value.model = preset.model.trim()
+  activeConfig.value.proxyEnabled = Boolean(preset.proxyEnabled)
+  activeConfig.value.proxyUrl = preset.proxyUrl ?? ''
+  delete activeConfig.value.presetId
+}
 
 watch(() => activeConfig.value?.apiType, type => {
   if (props.name !== 'imageGeneration' || !activeConfig.value) return
@@ -162,7 +189,7 @@ const validateSlot = (cfg: LLMConfig, slotIndex: number): Record<string, string>
   }
   if (props.name !== 'asr') {
     result[id('maxRetries')] = numberError(cfg.maxRetries, 0, 10)
-  } else if (cfg.apiKey?.trim()) {
+  } else if (!cfg.presetId && cfg.apiKey?.trim()) {
     if (!cfg.baseUrl?.trim()) result[id('baseUrl')] = '请输入接口地址'
     if (!cfg.path?.trim()) result[id('path')] = '请输入请求路径'
   }
@@ -174,6 +201,12 @@ const validateSlot = (cfg: LLMConfig, slotIndex: number): Record<string, string>
   if (props.name === 'routerJev') result[id('minConfidence')] = numberError(cfg.minConfidence, 0, 1, false)
   if (props.name === 'imageGeneration' && cfg.apiType === 'openai' && !cfg.editPath?.trim()) {
     result[id('editPath')] = '请输入编辑路径'
+  }
+  if (cfg.presetId) {
+    if (props.presets && !presetFor(cfg)) {
+      result[id('presetId')] = '关联的模型预设不存在，请重新选择或改为单独填写'
+    }
+    return result
   }
   if (cfg.baseUrl?.trim()) {
     try {
@@ -304,6 +337,7 @@ const slotTitle = (index: number): string => `模型${index + 1}`
 
 const slotBadgeText = (cfg: LLMConfig): string => {
   if (props.name === 'asr') {
+    if (cfg.presetId) return presetFor(cfg)?.name ?? '预设不存在'
     if (!cfg.apiKey?.trim()) return '未配置'
     try {
       return cfg.baseUrl?.trim() ? new URL(cfg.baseUrl.trim()).host : '已填密钥'
@@ -311,7 +345,7 @@ const slotBadgeText = (cfg: LLMConfig): string => {
       return cfg.baseUrl?.trim() || '已填密钥'
     }
   }
-  return cfg.model?.trim() || '未配置'
+  return presetFor(cfg)?.model?.trim() || cfg.model?.trim() || '未配置'
 }
 
 const currentSlotStats = computed<ModelSlotStats>(() => {
@@ -335,6 +369,12 @@ const fmtRate = (requests: number, rate: number): string => requests > 0 ? `${ra
 
 const sanitizeSlotForSubmit = (item: LLMConfig): Partial<LLMConfig> => {
   const copy: Partial<LLMConfig> = {...item}
+  if (copy.presetId) {
+    delete copy.apiKey
+    delete copy.baseUrl
+    delete copy.proxyEnabled
+    delete copy.proxyUrl
+  }
   delete copy.name
   delete copy.enabled
   if (props.name === 'asr') {
@@ -385,6 +425,12 @@ const saveLLMConfig = async (): Promise<void> => {
     const data: ApiResponse = await resp.json()
     if (resp.ok && data.success) {
       showToast?.('模型配置已保存')
+      const unchanged = serializeState(models.value, routerJevEnabled.value, actionCriteria.value) ===
+        serializeState(snapshotModels, snapshotEnabled, snapshotCriteria)
+      for (const item of snapshotModels) {
+        if (item.presetId) Object.assign(item, {apiKey: '', baseUrl: '', proxyEnabled: false, proxyUrl: ''})
+      }
+      if (unchanged) models.value = snapshotModels.map(item => ({...item}))
       savedState.value = serializeState(snapshotModels, snapshotEnabled, snapshotCriteria)
       if (name === 'routerJev') {
         emit('saved', name, snapshotModels, snapshotEnabled, snapshotCriteria)
@@ -401,7 +447,7 @@ const saveLLMConfig = async (): Promise<void> => {
   }
 }
 
-defineExpose({dirty, saving, models, activeSlot, activeConfig, routerJevEnabled, addModelSlot, removeModelSlot, moveModelSlot, selectSlot, saveLLMConfig})
+defineExpose({dirty, saving, models, activeSlot, activeConfig, activePreset, routerJevEnabled, choosePreset, detachPresetToManual, addModelSlot, removeModelSlot, moveModelSlot, selectSlot, saveLLMConfig})
 </script>
 
 <template>
@@ -447,6 +493,7 @@ defineExpose({dirty, saving, models, activeSlot, activeConfig, routerJevEnabled,
                   :aria-selected="idx === activeSlot"
                   @click="selectSlot(idx)">
             <span class="slot-pill-order">{{ slotTitle(idx) }}</span>
+            <span v-if="presetFor(item) && name !== 'asr'" class="slot-pill-preset">{{ presetFor(item)?.name }}</span>
             <code class="slot-pill-model">{{ slotBadgeText(item) }}</code>
           </button>
           <button type="button" class="slot-add-btn"
@@ -481,6 +528,56 @@ defineExpose({dirty, saving, models, activeSlot, activeConfig, routerJevEnabled,
         <FieldError :field="fieldId('editPath')" :message="errors[fieldId('editPath')]"/>
       </div>
       <div class="form-group">
+        <div class="field-label">
+          <label :for="fieldId('presetId')" class="form-label">模型预设</label>
+          <FieldHelp :id="fieldId('presetId-help')" label="模型预设">
+            选用预设后，API 密钥、接口地址和出站代理由预设统一提供；若预设中填写了模型名称或请求路径，也会优先使用预设值。
+          </FieldHelp>
+        </div>
+        <select v-bind="fieldAttrs(fieldId('presetId'))" :value="activeConfig.presetId || ''" class="form-input" :disabled="saving" @change="choosePreset">
+          <option value="">不使用预设（单独填写）</option>
+          <option v-if="activeConfig.presetId && !activePreset" :value="activeConfig.presetId">预设不存在</option>
+          <option v-for="preset in presets" :key="preset.id" :value="preset.id">
+            {{ preset.name }}{{ preset.model?.trim() && name !== 'asr' ? ' · ' + preset.model.trim() : '' }}
+          </option>
+        </select>
+        <div class="preset-inline-actions">
+          <button v-if="!activeConfig.presetId && activeConfig.baseUrl?.trim() && activeConfig.apiKey?.trim()"
+                  type="button" class="btn btn-secondary btn-sm" :disabled="saving"
+                  @click="emit('createPresetFromSlot', activeConfig)">
+            保存为预设
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="saving" @click="emit('managePresets')">
+            {{ presets?.length ? '管理预设' : '新建预设' }}
+          </button>
+        </div>
+        <FieldError :field="fieldId('presetId')" :message="errors[fieldId('presetId')]"/>
+      </div>
+      <div v-if="activePreset" class="preset-summary" role="region" aria-label="当前预设生效信息">
+        <div class="preset-summary-main">
+          <div class="preset-summary-items">
+            <span class="preset-summary-item">
+              <span class="preset-summary-label">接口</span>
+              <code>{{ activePreset.baseUrl }}{{ activePreset.path?.trim() || '' }}</code>
+            </span>
+            <span v-if="name !== 'asr' && activePreset.model?.trim()" class="preset-summary-item">
+              <span class="preset-summary-label">模型</span>
+              <code>{{ activePreset.model.trim() }}</code>
+            </span>
+            <span class="preset-summary-item">
+              <span class="preset-summary-label">连接</span>
+              <span>{{ activePreset.proxyEnabled ? '使用代理' : '直连' }} · 密钥由预设提供</span>
+            </span>
+          </div>
+          <p v-if="hasPendingManualCleanup" class="preset-cleanup-hint">
+            保存后将改由预设统一管理连接设置，当前模型原有的独立密钥、接口地址与代理设置将被清除。
+          </p>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm preset-detach-btn" :disabled="saving" @click="detachPresetToManual">
+          转为单独填写
+        </button>
+      </div>
+      <div v-if="!activePreset && !activeConfig.presetId" class="form-group">
         <label :for="fieldId('apiKey')" class="form-label">API 密钥</label>
         <div class="secret-input">
           <input v-bind="fieldAttrs(fieldId('apiKey'))" :disabled="saving" v-model="activeConfig.apiKey" :type="showApiKey ? 'text' : 'password'" class="form-input" placeholder="sk-...">
@@ -490,29 +587,29 @@ defineExpose({dirty, saving, models, activeSlot, activeConfig, routerJevEnabled,
         </div>
         <FieldError :field="fieldId('apiKey')" :message="errors[fieldId('apiKey')]"/>
       </div>
-      <div class="form-group">
+      <div v-if="!activePreset && !activeConfig.presetId" class="form-group">
         <label :for="fieldId('baseUrl')" class="form-label">接口地址（Base URL）</label>
         <input v-bind="fieldAttrs(fieldId('baseUrl'))" :disabled="saving" v-model="activeConfig.baseUrl" class="form-input" :placeholder="name === 'asr' ? 'https://api.deepseek.com' : 'https://api.example.com'" type="text">
         <FieldError :field="fieldId('baseUrl')" :message="errors[fieldId('baseUrl')]"/>
       </div>
-      <div class="form-group">
+      <div v-if="!activePreset?.path?.trim()" class="form-group">
         <label :for="fieldId('path')" class="form-label">{{ name === 'imageGeneration' ? '生成路径（Path）' : '请求路径（Path）' }}</label>
         <input v-bind="fieldAttrs(fieldId('path'))" :disabled="saving" v-model="activeConfig.path" class="form-input" :placeholder="name === 'asr' ? '/v1/tools/asr' : '/v1/chat/completions'" type="text">
         <FieldError :field="fieldId('path')" :message="errors[fieldId('path')]"/>
       </div>
-      <div v-if="name !== 'asr'" class="form-group">
+      <div v-if="name !== 'asr' && !activePreset?.model?.trim()" class="form-group">
         <label :for="fieldId('model')" class="form-label">模型名称</label>
         <input v-bind="fieldAttrs(fieldId('model'))" :disabled="saving" v-model="activeConfig.model" class="form-input" placeholder="gpt-4" type="text">
         <FieldError :field="fieldId('model')" :message="errors[fieldId('model')]"/>
       </div>
-      <div class="form-group checkbox-field">
+      <div v-if="!activePreset && !activeConfig.presetId" class="form-group checkbox-field">
         <div class="checkbox-description">
           <label :for="fieldId('proxyEnabled')" class="form-label">启用出站代理</label>
           <p :id="fieldId('proxyEnabled') + '-hint'" class="setting-summary">关闭时直连，已填写的地址会保留。</p>
         </div>
         <input :id="fieldId('proxyEnabled')" v-model="activeConfig.proxyEnabled" type="checkbox" :disabled="saving" :aria-describedby="fieldId('proxyEnabled') + '-hint'">
       </div>
-      <div v-if="activeConfig.proxyEnabled" class="form-group">
+      <div v-if="!activePreset && !activeConfig.presetId && activeConfig.proxyEnabled" class="form-group">
         <label :for="fieldId('proxyUrl')" class="form-label">代理地址</label>
         <input v-bind="fieldAttrs(fieldId('proxyUrl'), fieldId('proxyUrl') + '-hint')" v-model="activeConfig.proxyUrl" :disabled="saving" class="form-input" placeholder="http://proxy.example.com:8080" type="text" required>
         <p :id="fieldId('proxyUrl') + '-hint'" class="form-hint">使用无需认证的 HTTP 代理。访问 HTTPS 接口时，代理须支持 CONNECT。</p>
@@ -710,6 +807,87 @@ defineExpose({dirty, saving, models, activeSlot, activeConfig, routerJevEnabled,
 
 .slot-pill-order {
   white-space: nowrap;
+}
+
+.slot-pill-preset {
+  max-width: 120px;
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slot-pill.active .slot-pill-preset {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.preset-inline-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.preset-summary {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  max-width: 676px;
+  margin: 4px 0 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+}
+
+.preset-summary-main {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.preset-summary-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.preset-summary-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.preset-summary-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.preset-summary-item code {
+  padding: 1px 6px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.preset-cleanup-hint {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.preset-detach-btn {
+  flex-shrink: 0;
 }
 
 .slot-pill-model {

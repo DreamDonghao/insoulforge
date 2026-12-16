@@ -22,7 +22,19 @@ export type LLMRoleName =
     | 'memory'
     | 'embedding'
 
+export interface LLMPreset {
+    model?: string
+    id: string
+    name: string
+    apiKey: string
+    baseUrl: string
+    path?: string
+    proxyEnabled?: boolean
+    proxyUrl?: string
+}
+
 export interface LLMConfig {
+    presetId?: string
     name?: string
     apiKey: string
     baseUrl: string
@@ -51,6 +63,7 @@ export interface RouterJevActionCriteria {
 }
 
 export interface LLMConfigsPayload {
+    presets?: LLMPreset[]
     routerJevEnabled: boolean
     routerJevActionCriteria: RouterJevActionCriteria
     routerLlm: LLMConfig[]

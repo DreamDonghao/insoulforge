@@ -3062,6 +3062,56 @@ namespace {
                     config.getQQConfig() == oldQQ && config.botName == "facade-bot",
               "invalid conversion leaves storage and runtime unchanged", kTestName);
         }
+        const auto legacyPath = directory / "legacy-sources.json";
+        for (const bool hasPresets: {false, true}) {
+            auto legacy = insoulforge::json::parse(
+              R"({"llm":{"sources":[{"id":" old ","name":"Legacy","apiKey":"key","baseUrl":"https://example.org","model":"legacy"}],"executor":[{"sourceId":"old "}],"memory":[{"sourceId":" old"}]}})");
+            if (hasPresets) {
+                legacy["llm"]["presets"] = insoulforge::json::array();
+            }
+            std::ofstream(legacyPath) << legacy;
+            check(config.initialize(legacyPath.string()) && config.executorConfigs().front().api.model == "legacy" &&
+                    config.getLLMConfig("memory")[0]["presetId"] == "old" &&
+                    config.getAllLLMConfigs()["presets"][0]["id"] == "old" &&
+                    !config.getAllLLMConfigs().contains("sources") &&
+                    !config.getLLMConfig("executor")[0].contains("sourceId") &&
+                    config.initialize(legacyPath.string()) && config.executorConfigs().front().api.apiKey == "key",
+              "legacy sources and normalized references survive reload", kTestName);
+        }
+        check(config.initialize(path.string()).has_value(), "restore facade configuration", kTestName);
+        insoulforge::json presets = {{"presets", insoulforge::json::array({{{"id", " shared "}, {"name", "Shared"},
+                                                   {"baseUrl", "https://example.org"}, {"apiKey", "first"}}})}};
+        const auto linked = insoulforge::json::array(
+          {{{"presetId", "shared "}, {"model", "chat"}, {"path", "/chat"}, {"apiKey", "unused"}}});
+        check(config.saveLLMConfig("presets", presets) && config.saveLLMConfig("executor", linked) &&
+                config.saveLLMConfig("executorThinking", linked) &&
+                config.getLLMConfig("executor")[0]["presetId"] == "shared" &&
+                config.getAllLLMConfigs()["presets"][0]["id"] == "shared" &&
+                config.executorConfigs().front().api.apiKey == "first" &&
+                config.executorConfigs().front().api.model == "chat" &&
+                config.executorConfigs().front().api.path == "/chat" &&
+                config.getLLMConfig("executor")[0]["apiKey"] != "unused",
+          "linked models use preset credentials and local paths", kTestName);
+        presets["presets"][0]["apiKey"] = "second";
+        presets["presets"][0]["path"] = "/shared";
+        presets["presets"][0]["model"] = "shared-model";
+        check(config.saveLLMConfig("presets", presets) &&
+                config.executorThinkingConfigs().front().api.apiKey == "second" &&
+                config.executorConfigs().front().api.model == "shared-model" &&
+                config.executorThinkingConfigs().front().api.model == "shared-model" &&
+                config.executorConfigs().front().api.path == "/shared" &&
+                !config.saveLLMConfig("presets", {{"presets", insoulforge::json::array()}}) &&
+                config.executorConfigs().front().api.apiKey == "second",
+          "preset updates propagate and referenced presets cannot be deleted", kTestName);
+        presets["presets"][0]["model"] = "";
+        check(config.saveLLMConfig("presets", presets) && config.executorConfigs().front().api.model == "chat",
+          "clearing the preset model restores the local model", kTestName);
+        const auto manual = insoulforge::json::array({{{"model", "manual"}, {"apiKey", "own"}}});
+        check(config.initialize(path.string()) && config.executorConfigs().front().api.apiKey == "second" &&
+                config.saveLLMConfig("executor", manual) && config.saveLLMConfig("executorThinking", manual) &&
+                config.saveLLMConfig("presets", {{"presets", insoulforge::json::array()}}) &&
+                !config.saveLLMConfig("executor", linked) && config.executorConfigs().front().api.apiKey == "own",
+          "links survive restart and independent models survive preset removal", kTestName);
         check(!config.saveLLMConfig("routerLlm", insoulforge::json::array({{{"maxTokens", 100.5}}})),
           "fractional token limits are rejected", kTestName);
         check(!config.saveLLMConfig("routerLlm", insoulforge::json::array({{{"temperature", 3.0}}})),

@@ -262,3 +262,31 @@ test('execution unsaved status follows edits, reversions, failures and the submi
   await state.saveConfig()
   assert.equal(state.hasUnsavedChanges, false)
 })
+
+test('model preset validation switches to the invalid preset tab, checks duplicate names and proxy URLs', async () => {
+  const presets = [
+    {id: 'a', name: 'Primary', baseUrl: 'https://example.org', apiKey: 'k1'},
+    {id: 'b', name: 'Primary', baseUrl: 'not-a-url', apiKey: '', proxyEnabled: true, proxyUrl: 'https://bad-proxy'}
+  ]
+  const state = mount('llm/LLMPresetForm', {presets, usage: new Map()})
+  const focused = observeFocus()
+  let posts = 0
+  globalThis.fetch = async () => { posts++; return response({success: true}) }
+  await state.save()
+  assert.equal(posts, 0)
+  assert.equal(state.activeIndex, 1)
+  assert.equal(focused.at(-1), 'preset-1-name')
+  assert.match(state.errors['preset-1-name'], /重复/)
+  assert.ok(state.errors['preset-1-apiKey'])
+  assert.ok(state.errors['preset-1-baseUrl'])
+  assert.ok(state.errors['preset-1-proxyUrl'])
+
+  Object.assign(state.draft[1], {
+    name: 'Secondary',
+    apiKey: 'k2',
+    baseUrl: 'https://backup.example.org/v1',
+    proxyUrl: 'http://proxy.example.org:8080'
+  })
+  await state.save()
+  assert.equal(posts, 1)
+})

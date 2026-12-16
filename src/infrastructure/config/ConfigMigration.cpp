@@ -39,6 +39,19 @@ namespace insoulforge::ConfigStore {
             return changed;
         }
 
+        if (auto legacy = llm->find("sources"); legacy != llm->end() && legacy->is_array()) {
+            auto sources = std::move(*legacy);
+            llm->erase("sources");
+            if (!llm->contains("presets")) {
+                (*llm)["presets"] = std::move(sources);
+            } else if (auto &presets = llm->at("presets"); presets.is_array()) {
+                for (auto &source: sources) {
+                    presets.push_back(std::move(source));
+                }
+            }
+            changed = true;
+        }
+
         if (!llm->contains("memory")) {
             json memoryConfig = defaults["llm"]["memory"][0];
             if (const auto executorIt = llm->find("executor"); executorIt != llm->end()) {
@@ -125,6 +138,14 @@ namespace insoulforge::ConfigStore {
             for (auto &modelConfig: *roleIt) {
                 if (!modelConfig.is_object()) {
                     continue;
+                }
+                if (modelConfig.contains("sourceId")) {
+                    auto sourceId = std::move(modelConfig["sourceId"]);
+                    modelConfig.erase("sourceId");
+                    if (!modelConfig.contains("presetId")) {
+                        modelConfig["presetId"] = std::move(sourceId);
+                    }
+                    changed = true;
                 }
                 if (roleName == "imageGeneration" && !modelConfig.contains("apiType")) {
                     modelConfig["apiType"] = "openrouter";
