@@ -3,10 +3,23 @@ import {requestError} from '../../../utils/api'
 import type {SessionSummary, LogEntry, LogQueryResult} from '../../../vite-env.d'
 import {sessionIdLabel, sessionKey, sessionLabel} from '../../../utils/session'
 
+const levelOptions = [
+  {value: 'all', label: '全部'},
+  {value: 'trace', label: 'trace'},
+  {value: 'debug', label: 'debug'},
+  {value: 'info', label: 'info'},
+  {value: 'warn', label: 'warn'},
+  {value: 'error', label: 'error'}
+] as const
+
 export function useLogs() {
-
-
 const groups = ref<SessionSummary[]>([])
+
+const scopeOptions = computed(() => [
+  {value: 'all', label: '全部日志'},
+  {value: 'system', label: '系统日志'},
+  ...groups.value.map(g => ({value: sessionKey(g), label: sessionLabel(g)}))
+])
 
 const entries = ref<LogEntry[]>([])
 
@@ -317,5 +330,5 @@ onUnmounted(() => {
   disconnectWebSocket()
   if (scrollFrame !== undefined) window.cancelAnimationFrame(scrollFrame)
 })
-return {sessionKey, sessionLabel, groups, entries, loading, loadError, loaded, retryAppend, groupsError, groupsLoading, followLatest, connectionState, connectionLabel, hasMore, nextBeforeId, currentLevel, size, groupId, level, keyword, limit, activeFilters, replacingSnapshot, liveDuringSnapshot, matchesFilters, logListEl, logWs, reconnectTimer, scrollFrame, forceScroll, disposed, logRequest, logController, groupsController, scrollToBottom, groupLabels, groupTag, currentGroupLabel, levelClass, subscribe, connectWebSocket, disconnectWebSocket, loadGroups, buildQuery, applySnapshot, loadLogs, refresh, loadOlder, resetFilters, handleWsMessage, onScroll, toggleFollow}
+return {sessionKey, sessionLabel, scopeOptions, levelOptions, groups, entries, loading, loadError, loaded, retryAppend, groupsError, groupsLoading, followLatest, connectionState, connectionLabel, hasMore, nextBeforeId, currentLevel, size, groupId, level, keyword, limit, activeFilters, replacingSnapshot, liveDuringSnapshot, matchesFilters, logListEl, logWs, reconnectTimer, scrollFrame, forceScroll, disposed, logRequest, logController, groupsController, scrollToBottom, groupLabels, groupTag, currentGroupLabel, levelClass, subscribe, connectWebSocket, disconnectWebSocket, loadGroups, buildQuery, applySnapshot, loadLogs, refresh, loadOlder, resetFilters, handleWsMessage, onScroll, toggleFollow}
 }

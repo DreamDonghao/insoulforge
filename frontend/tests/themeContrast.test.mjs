@@ -37,7 +37,7 @@ function meets(foreground, background, minimum, description) {
 }
 
 for (const [name, theme] of [['light', light], ['dark', dark]]) {
-  const surfaces = ['--bg-main', '--bg-secondary', '--bg-sidebar', '--card-bg', '--input-bg', '--code-bg']
+  const surfaces = ['--bg-main', '--bg-secondary', '--bg-sidebar', '--card-bg', '--input-bg', '--code-bg', '--popover-bg']
   test(`${name}: body, secondary and hint text remain readable on ordinary surfaces and row highlights`, () => {
     for (const surface of surfaces) {
       const backgrounds = [color(theme, surface), over(color(theme, '--row-hover'), color(theme, surface))]

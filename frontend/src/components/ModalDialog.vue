@@ -45,7 +45,7 @@ onMounted(() => {
   releaseToastTarget = registerToastTarget(dialog)
   // 编辑弹窗优先进入字段；只读弹窗可显式指定标题作为起点。
   const initial = dialog.querySelector<HTMLElement>('[data-modal-initial-focus]') ??
-      dialog.querySelector<HTMLElement>('input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled)')
+      dialog.querySelector<HTMLElement>('input:not(:disabled):not([type="hidden"]), select:not(:disabled), button[role="combobox"]:not(:disabled), textarea:not(:disabled)')
   initial?.focus()
 })
 

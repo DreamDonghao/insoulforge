@@ -105,7 +105,7 @@ export function applyAccentColor(root: HTMLElement, color: string, mode: ThemeMo
     return
   }
   const style = getComputedStyle(root)
-  const surfaces = ['--bg-main', '--bg-secondary', '--bg-sidebar', '--card-bg', '--input-bg', '--code-bg']
+  const surfaces = ['--bg-main', '--bg-secondary', '--bg-sidebar', '--card-bg', '--input-bg', '--code-bg', '--popover-bg']
     .map(token => style.getPropertyValue(token).trim())
   const texts = ['--text-primary', '--text-secondary', '--text-light'].map(token => style.getPropertyValue(token).trim())
   const palette = deriveAccentPalette(color, mode, surfaces, style.getPropertyValue('--card-bg').trim(), texts)

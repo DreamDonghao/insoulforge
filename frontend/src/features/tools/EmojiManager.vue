@@ -237,11 +237,21 @@ onMounted(() => loadEmojis())
       <form class="emoji-dialog" novalidate @submit.prevent="submitMutation">
         <h2 id="emoji-dialog-title">{{ dialog === 'add' ? '添加收藏表情' : '删除收藏表情' }}</h2>
         <template v-if="dialog === 'add'">
-          <label class="form-label" for="emoji-add-source">添加方式</label>
-          <select id="emoji-add-source" v-model="addSource" class="form-input" :disabled="mutating" @change="mutationError = ''">
-            <option value="file">本地图片上传</option>
-            <option value="url">图片直链</option>
-          </select>
+          <fieldset class="emoji-source-field" :disabled="mutating">
+            <legend class="form-label">添加方式</legend>
+            <div class="segmented-control emoji-source-options">
+              <label :class="{active: addSource === 'file'}">
+                <input class="sr-only" v-model="addSource" type="radio" name="emoji-add-source" value="file" @change="mutationError = ''">
+                <span class="choice-mark" aria-hidden="true">{{ addSource === 'file' ? '✓' : '' }}</span>
+                本地图片上传
+              </label>
+              <label :class="{active: addSource === 'url'}">
+                <input class="sr-only" v-model="addSource" type="radio" name="emoji-add-source" value="url" @change="mutationError = ''">
+                <span class="choice-mark" aria-hidden="true">{{ addSource === 'url' ? '✓' : '' }}</span>
+                图片直链
+              </label>
+            </div>
+          </fieldset>
           <template v-if="addSource === 'file'">
             <label class="form-label" for="emoji-image-file">图片文件（必填）</label>
             <input id="emoji-image-file" class="form-input" type="file" accept="image/gif,image/png,image/jpeg,image/webp"
@@ -277,6 +287,9 @@ onMounted(() => loadEmojis())
 .emoji-hint { color: var(--text-secondary); font-size: 13px; overflow-wrap: anywhere; }
 .emoji-overlay { display: flex; align-items: center; justify-content: center; padding: 16px; background: var(--overlay-bg, rgba(0,0,0,.5)); box-sizing: border-box; }
 .emoji-dialog { background: var(--bg-main); border: 1px solid var(--border); padding: 24px; width: min(480px, 100%); max-height: 100%; overflow-y: auto; overflow-wrap: anywhere; border-radius: var(--radius-lg); }
+.emoji-source-field { border: 0; padding: 0; margin: 16px 0 12px; min-inline-size: 0; }
+.emoji-source-options { width: 100%; }
+.emoji-source-options label { min-height: 40px; }
 .emoji-footer { justify-content: flex-end; margin-top: 24px; }
 .emoji-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(140px, 100%), 1fr)); gap: 24px 16px; }
 .emoji-item { min-width: 0; text-align: center; }

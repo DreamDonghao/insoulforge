@@ -258,7 +258,15 @@ test('session helpers preserve typed string identities on each page', () => {
       assert.equal(view.state.sessionLabel(privateSession), 'Alice (123)')
       assert.equal(view.state.sessionLabel({...privateSession, sessionName: ''}), '私聊 123')
     }
+    logView.state.groups = [group, privateSession]
+    assert.deepEqual(logView.state.scopeOptions, [
+      {value: 'all', label: '全部日志'},
+      {value: 'system', label: '系统日志'},
+      {value: 'group:123', label: 'Named group'},
+      {value: 'private:123', label: 'Alice (123)'}
+    ])
     logView.state.groups = [privateSession]
+    assert.equal(logView.state.scopeOptions.length, 3)
     assert.equal(logView.state.groupTag('private:123'), 'Alice (123)')
     logView.state.groups = []
     for (const [id, label] of [['private:0', '私聊 0'], ['private:00123', '私聊 00123'],

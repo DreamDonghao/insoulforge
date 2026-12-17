@@ -18,8 +18,17 @@ const template = compileTemplate({source: descriptor.template.content, filename:
 assert.deepEqual(template.errors, [])
 const render = new Function('Vue', template.code)(vue)
 
+const SelectFieldStub = {
+  props: ['modelValue', 'options', 'id', 'disabled'],
+  render() {
+    const current = (this.options || []).find(opt => opt.value === this.modelValue)
+    return vue.h('button', {id: this.id, type: 'button', role: 'combobox', disabled: this.disabled}, current ? current.label : '')
+  }
+}
+
 function loadDependency(name, base = fileURLToPath(new URL('../src/features/llm', import.meta.url))) {
   if (name === 'vue') return {...vue, inject: () => () => {}, onMounted() {}, onBeforeUnmount() {}}
+  if (name.endsWith('SelectField.vue')) return {default: SelectFieldStub}
   if (name.endsWith('.vue')) return {default: {render: () => null}}
   const path = resolve(base, `${name}.ts`), module = {exports: {}}
   const code = ts.transpileModule(readFileSync(path, 'utf8'), {
@@ -57,7 +66,7 @@ function form(name = 'imageGeneration', overrides = {}, extraProps = {}) {
     expose() {}, emit: (...args) => events.push(args)
   })))
   return {state, props, requests, events, dispose: () => scope.stop(),
-    html: () => renderToString(vue.createSSRApp({setup: () => ({...state, ...props}), render}))}
+    html: () => renderToString(vue.createSSRApp({components: {SelectField: SelectFieldStub}, setup: () => ({...state, ...props}), render}))}
 }
 
 test('image API selector switches standard paths but preserves custom paths, credentials and edit path', async () => {
@@ -244,7 +253,7 @@ test('linked slots submit a preset reference, support detaching to manual copy, 
     presets: [{id: 'shared', name: 'Shared', apiKey: 'preset-secret', baseUrl: 'https://example.org', path: '/chat', model: 'preset-chat'}]
   })
   try {
-    view.state.choosePreset({target: {value: 'shared'}})
+    view.state.choosePreset('shared')
     const html = await view.html()
     assert.ok(html.includes('https://example.org/chat') && !html.includes('fixture'))
     await view.state.saveLLMConfig()
@@ -260,9 +269,9 @@ test('linked slots submit a preset reference, support detaching to manual copy, 
     assert.equal(view.state.activeConfig.model, 'preset-chat')
     assert.ok((await view.html()).includes('API 密钥'))
 
-    view.state.choosePreset({target: {value: 'shared'}})
+    view.state.choosePreset('shared')
     await view.state.saveLLMConfig()
-    view.state.choosePreset({target: {value: ''}})
+    view.state.choosePreset('')
     assert.ok((await view.html()).includes('API 密钥'))
     view.state.activeConfig.apiKey = 'manual'
     await view.state.saveLLMConfig()

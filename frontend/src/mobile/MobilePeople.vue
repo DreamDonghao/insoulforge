@@ -1,7 +1,12 @@
 <script setup lang="ts">
-import {inject, nextTick, onMounted, onBeforeUnmount, ref, type UnwrapNestedRefs} from 'vue'
+import {computed, inject, nextTick, onMounted, onBeforeUnmount, ref, type UnwrapNestedRefs} from 'vue'
+import SelectField, {type SelectOption} from '../components/SelectField.vue'
 import type {usePeople} from '../shared/features/conversation/usePeople'
 const {state:s}=defineProps<{state: UnwrapNestedRefs<ReturnType<typeof usePeople>>}>()
+const sortOptions = computed<SelectOption[]>(() => [
+  ...(s.affinityEnabled ? [{value: 'affinity', label: '按好感度'}] : []),
+  {value: 'tokens', label: '按 Token'}
+])
 const detailOpen=ref(false)
 const more=ref(false)
 let listTop=0
@@ -18,7 +23,7 @@ onBeforeUnmount(()=>{setDetail(false);window.removeEventListener('popstate',rest
   <div class="m-people">
     <template v-if="!detailOpen">
       <input v-model="s.search" class="m-input" aria-label="搜索人物" placeholder="搜索昵称或用户 ID">
-      <div class="m-inline"><select v-model="s.sortBy" aria-label="排序依据"><option v-if="s.affinityEnabled" value="affinity">按好感度</option><option value="tokens">按 Token</option></select><button @click="s.ascending=!s.ascending">{{ s.ascending?'升序':'降序' }}</button><button :disabled="s.loading" @click="s.loadPeople()">刷新</button><small>{{ s.filtered.length }} 人</small></div>
+      <div class="m-inline"><SelectField v-model="s.sortBy" class="m-select" :options="sortOptions" aria-label="排序依据"/><button @click="s.ascending=!s.ascending">{{ s.ascending?'升序':'降序' }}</button><button :disabled="s.loading" @click="s.loadPeople()">刷新</button><small>{{ s.filtered.length }} 人</small></div>
       <p v-if="s.error" role="alert">{{ s.error }}</p><p v-if="s.loading&&!s.people.length" role="status">加载中…</p>
       <div class="m-group"><button v-for="p in s.filtered" :key="p.user_id" class="m-person" @click="open(p.user_id)"><span><strong>{{ p.name||'未知' }}</strong><small>{{ p.user_id }} · {{ p.estimated_tokens||0 }} Token · {{ p.pending_count }} 条待整理</small></span><span v-if="s.affinityEnabled" :class="s.scoreClass(p.affinity)">{{ (p.affinity||0)>0?'+':'' }}{{ p.affinity }}</span><span>›</span></button></div><p v-if="!s.loading&&!s.filtered.length">暂无匹配人物</p>
     </template>
@@ -36,7 +41,7 @@ onBeforeUnmount(()=>{setDetail(false);window.removeEventListener('popstate',rest
   </div>
 </template>
 <style scoped>
-.m-people{font-size:14px}.m-input,select,textarea{width:100%;min-height:44px;font-size:16px;background:var(--input-bg);color:var(--text-primary);border:1px solid var(--control-border);border-radius:8px;padding:8px}
-.m-inline{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0 12px}.m-inline select{width:auto;flex:1;min-width:0}button{font:inherit;min-height:44px;border:0;border-radius:8px;background:var(--card-bg);color:var(--text-primary);padding:8px 12px}button:disabled{opacity:.5}
+.m-people{font-size:14px;--select-min-height:44px;--select-font-size:16px;--select-padding:8px 10px}.m-input,textarea{width:100%;min-height:44px;font-size:16px;background:var(--input-bg);color:var(--text-primary);border:1px solid var(--control-border);border-radius:8px;padding:8px}
+.m-inline{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0 12px}.m-inline .m-select{width:auto;flex:1;min-width:120px}button{font:inherit;min-height:44px;border:0;border-radius:8px;background:var(--card-bg);color:var(--text-primary);padding:8px 12px}button:disabled{opacity:.5}
 .m-group{background:var(--card-bg);border-radius:10px;margin:12px 0;padding:0 12px}.m-person{display:flex;align-items:center;gap:12px;justify-content:space-between;width:100%;text-align:left;padding:12px 0;border-radius:0;border-bottom:1px solid var(--border)}.m-person>span:first-child{flex:1;min-width:0;overflow-wrap:anywhere}strong{font-weight:500}small{display:block;font-size:12px;color:var(--text-secondary);margin-top:4px}.m-person small{line-height:1.5}.positive{color:var(--success)}.negative,.danger{color:var(--danger)}h2{font-size:18px;margin:12px 0 4px}h3{font-size:14px;margin:0;padding-top:12px}p{white-space:pre-wrap;overflow-wrap:anywhere;padding-bottom:12px}textarea{display:block;min-height:55dvh;margin:8px 0 12px;font-family:monospace;resize:vertical}
 </style>

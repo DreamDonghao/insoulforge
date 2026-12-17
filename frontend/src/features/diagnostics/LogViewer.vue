@@ -3,8 +3,9 @@
 import {useLogs} from './useLogs'
 
 import RequestError from '../../components/RequestError.vue'
+import SelectField from '../../components/SelectField.vue'
 const state = useLogs()
-const {sessionKey, sessionLabel, groups, entries, loading, loadError, loaded, retryAppend, groupsError, groupsLoading, followLatest, connectionState, connectionLabel, hasMore, nextBeforeId, currentLevel, size, groupId, level, keyword, limit, activeFilters, replacingSnapshot, liveDuringSnapshot, matchesFilters, logListEl, logWs, reconnectTimer, scrollFrame, forceScroll, disposed, logRequest, logController, groupsController, scrollToBottom, groupLabels, groupTag, currentGroupLabel, levelClass, subscribe, connectWebSocket, disconnectWebSocket, loadGroups, buildQuery, applySnapshot, loadLogs, refresh, loadOlder, resetFilters, handleWsMessage, onScroll, toggleFollow} = state
+const {sessionKey, sessionLabel, scopeOptions, levelOptions, groups, entries, loading, loadError, loaded, retryAppend, groupsError, groupsLoading, followLatest, connectionState, connectionLabel, hasMore, nextBeforeId, currentLevel, size, groupId, level, keyword, limit, activeFilters, replacingSnapshot, liveDuringSnapshot, matchesFilters, logListEl, logWs, reconnectTimer, scrollFrame, forceScroll, disposed, logRequest, logController, groupsController, scrollToBottom, groupLabels, groupTag, currentGroupLabel, levelClass, subscribe, connectWebSocket, disconnectWebSocket, loadGroups, buildQuery, applySnapshot, loadLogs, refresh, loadOlder, resetFilters, handleWsMessage, onScroll, toggleFollow} = state
 </script>
 
 <template>
@@ -18,25 +19,12 @@ const {sessionKey, sessionLabel, groups, entries, loading, loadError, loaded, re
     <div class="card log-toolbar">
       <div class="form-row">
         <div class="form-group">
-          <label for="log-scope" class="form-label">日志范围</label>
-          <select id="log-scope" v-model="groupId" class="form-input" @change="refresh">
-            <option value="all">全部日志</option>
-            <option value="system">系统日志</option>
-            <option v-for="g in groups" :key="sessionKey(g)" :value="sessionKey(g)">
-              {{ sessionLabel(g) }}
-            </option>
-          </select>
+          <label id="log-scope-label" for="log-scope" class="form-label">日志范围</label>
+          <SelectField id="log-scope" aria-labelledby="log-scope-label" v-model="groupId" :options="scopeOptions" @change="refresh"/>
         </div>
         <div class="form-group">
-          <label for="log-level" class="form-label">日志级别</label>
-          <select id="log-level" v-model="level" class="form-input" @change="refresh">
-            <option value="all">全部</option>
-            <option value="trace">trace</option>
-            <option value="debug">debug</option>
-            <option value="info">info</option>
-            <option value="warn">warn</option>
-            <option value="error">error</option>
-          </select>
+          <label id="log-level-label" for="log-level" class="form-label">日志级别</label>
+          <SelectField id="log-level" aria-labelledby="log-level-label" v-model="level" :options="levelOptions" @change="refresh"/>
         </div>
         <div class="form-group">
           <label for="log-keyword" class="form-label">关键字</label>

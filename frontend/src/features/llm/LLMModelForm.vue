@@ -3,6 +3,7 @@ import NavIcon from '../../components/NavIcon.vue'
 import {computed, inject, nextTick, ref, type Ref, watch} from 'vue'
 import FieldError from '../../components/FieldError.vue'
 import FieldHelp from '../../components/FieldHelp.vue'
+import SelectField, {type SelectOption} from '../../components/SelectField.vue'
 import {I32_MAX, numberError} from '../../utils/validation'
 import {useUnsavedChanges} from '../../composables/useUnsavedChanges'
 import type {ApiResponse, LLMConfig, LLMPreset, RouterJevActionCriteria} from '../../vite-env'
@@ -97,9 +98,39 @@ const activePreset = computed(() => presetFor(activeConfig.value))
 const hasPendingManualCleanup = computed(() =>
   Boolean(activePreset.value && (activeConfig.value.apiKey?.trim() || activeConfig.value.baseUrl?.trim()))
 )
-const choosePreset = (event: Event): void => {
+const imageApiTypeOptions = [
+  {value: 'openai', label: 'OpenAI / CLIProxyAPI'},
+  {value: 'openrouter', label: 'OpenRouter'}
+] as const
+
+const reasoningEffortOptions: readonly SelectOption[] = [
+  {value: '', label: '不发送（默认）'},
+  {value: 'none', label: '关闭思考 (none)'},
+  {value: 'minimal', label: '极低强度 (minimal)'},
+  {value: 'low', label: '低强度 (low)'},
+  {value: 'medium', label: '中等思考 (medium)'},
+  {value: 'high', label: '深度思考 (high)'},
+  {value: 'xhigh', label: '极高强度 (xhigh)'},
+  {value: 'max', label: '最大强度 (max)'}
+]
+
+const presetOptions = computed<SelectOption[]>(() => {
+  const list: SelectOption[] = [{value: '', label: '不使用预设（单独填写）'}]
+  if (activeConfig.value.presetId && !activePreset.value) {
+    list.push({value: activeConfig.value.presetId, label: '预设不存在'})
+  }
+  for (const preset of props.presets ?? []) {
+    const model = preset.model?.trim()
+    list.push({
+      value: preset.id,
+      label: `${preset.name}${model && props.name !== 'asr' ? ` · ${model}` : ''}`
+    })
+  }
+  return list
+})
+
+const choosePreset = (id: string): void => {
   showApiKey.value = false
-  const id = (event.target as HTMLSelectElement).value
   if (id) activeConfig.value.presetId = id
   else delete activeConfig.value.presetId
 }
@@ -510,11 +541,15 @@ defineExpose({dirty, saving, slotSummary})
         </div>
       </div>
       <div v-if="name === 'imageGeneration'" class="form-group">
-        <label :for="fieldId('apiType')" class="form-label">接口类型</label>
-        <select v-bind="fieldAttrs(fieldId('apiType'))" :disabled="saving" v-model="activeConfig.apiType" class="form-input">
-          <option value="openai">OpenAI / CLIProxyAPI</option>
-          <option value="openrouter">OpenRouter</option>
-        </select>
+        <span :id="fieldId('apiType') + '-label'" class="form-label">接口类型</span>
+        <fieldset class="segmented-control api-type-switch" :disabled="saving" :aria-labelledby="fieldId('apiType') + '-label'">
+          <legend class="sr-only">接口类型</legend>
+          <label v-for="option in imageApiTypeOptions" :key="option.value" :class="{active: activeConfig.apiType === option.value}">
+            <input class="sr-only" v-model="activeConfig.apiType" type="radio" :name="fieldId('apiType')" :value="option.value">
+            <span class="choice-mark" aria-hidden="true">{{ activeConfig.apiType === option.value ? '✓' : '' }}</span>
+            {{ option.label }}
+          </label>
+        </fieldset>
         <FieldError :field="fieldId('apiType')" :message="errors[fieldId('apiType')]"/>
       </div>
       <div v-if="name === 'imageGeneration' && activeConfig.apiType === 'openai'" class="form-group">
@@ -524,18 +559,19 @@ defineExpose({dirty, saving, slotSummary})
       </div>
       <div class="form-group">
         <div class="field-label">
-          <label :for="fieldId('presetId')" class="form-label">模型预设</label>
+          <label :id="fieldId('presetId') + '-label'" :for="fieldId('presetId')" class="form-label">模型预设</label>
           <FieldHelp :id="fieldId('presetId-help')" label="模型预设">
             选用预设后，API 密钥、接口地址和出站代理由预设统一提供；若预设中填写了模型名称或请求路径，也会优先使用预设值。
           </FieldHelp>
         </div>
-        <select v-bind="fieldAttrs(fieldId('presetId'))" :value="activeConfig.presetId || ''" class="form-input" :disabled="saving" @change="choosePreset">
-          <option value="">不使用预设（单独填写）</option>
-          <option v-if="activeConfig.presetId && !activePreset" :value="activeConfig.presetId">预设不存在</option>
-          <option v-for="preset in presets" :key="preset.id" :value="preset.id">
-            {{ preset.name }}{{ preset.model?.trim() && name !== 'asr' ? ' · ' + preset.model.trim() : '' }}
-          </option>
-        </select>
+        <SelectField
+          :aria-labelledby="fieldId('presetId') + '-label'"
+          v-bind="fieldAttrs(fieldId('presetId'))"
+          :model-value="activeConfig.presetId || ''"
+          :options="presetOptions"
+          :disabled="saving"
+          @update:model-value="choosePreset"
+        />
         <FieldError :field="fieldId('presetId')" :message="errors[fieldId('presetId')]"/>
       </div>
       <div v-if="activePreset" class="preset-summary" role="region" aria-label="当前预设生效信息">
@@ -631,19 +667,16 @@ defineExpose({dirty, saving, slotSummary})
       </div>
       <div v-if="hasGenerationParameters" class="form-group">
         <div class="field-label">
-          <label :for="fieldId('reasoningEffort')" class="form-label">思考强度（Reasoning Effort）</label>
+          <label :id="fieldId('reasoningEffort') + '-label'" :for="fieldId('reasoningEffort')" class="form-label">思考强度（Reasoning Effort）</label>
           <FieldHelp :id="fieldId('reasoningEffort') + '-hint'" label="思考强度">各模型支持的选项不同，部分模型不支持关闭思考；不发送则使用服务端默认值。</FieldHelp>
         </div>
-        <select v-bind="fieldAttrs(fieldId('reasoningEffort'), fieldId('reasoningEffort') + '-hint')" :disabled="saving" v-model="activeConfig.reasoningEffort" class="form-input">
-          <option value="">不发送（默认）</option>
-          <option value="none">关闭思考 (none)</option>
-          <option value="minimal">极低强度 (minimal)</option>
-          <option value="low">低强度 (low)</option>
-          <option value="medium">中等思考 (medium)</option>
-          <option value="high">深度思考 (high)</option>
-          <option value="xhigh">极高强度 (xhigh)</option>
-          <option value="max">最大强度 (max)</option>
-        </select>
+        <SelectField
+          :aria-labelledby="fieldId('reasoningEffort') + '-label'"
+          v-bind="fieldAttrs(fieldId('reasoningEffort'), fieldId('reasoningEffort') + '-hint')"
+          v-model="activeConfig.reasoningEffort"
+          :options="reasoningEffortOptions"
+          :disabled="saving"
+        />
         <FieldError :field="fieldId('reasoningEffort')" :message="errors[fieldId('reasoningEffort')]"/>
       </div>
     </section>
@@ -948,6 +981,20 @@ defineExpose({dirty, saving, slotSummary})
   line-height: 22px;
   background-color: color-mix(in srgb, var(--input-bg) 75%, var(--card-bg));
 }
+.model-config {
+  --select-height: 36px;
+  --select-min-height: 36px;
+  --select-padding: 6px 10px;
+  --select-bg: color-mix(in srgb, var(--input-bg) 75%, var(--card-bg));
+}
+.api-type-switch {
+  width: 100%;
+  border-color: var(--border);
+  background: color-mix(in srgb, var(--input-bg) 75%, var(--card-bg));
+}
+.api-type-switch label {
+  min-height: 34px;
+}
 .criteria-input {
   height: auto;
   min-height: 84px;
@@ -972,6 +1019,6 @@ defineExpose({dirty, saving, slotSummary})
   .range-hint { display: none; }
   .model-config:not(.range-hints-dismissed) .numeric-field > .form-input:focus ~ .range-hint { display: block; grid-column: 1 / -1; }
   .form-group :deep(.form-error) { grid-column: 1 / -1; }
-  .slot-pill, .slot-add-btn { min-height: 44px; }
+  .slot-pill, .slot-add-btn, .api-type-switch label { min-height: 44px; }
 }
 </style>
