@@ -171,14 +171,71 @@ test('Router Jev updates preserve omitted settings', async () => {
   assert.deepEqual(state.routerJevActionCriteria, updatedCriteria)
 })
 
+test('only accepted vertical model category changes scroll to the top', async () => {
+  const scrolls = []
+  window.scrollTo = options => scrolls.push(options)
+  const media = Object.assign(new EventTarget(), {matches: true})
+  window.matchMedia = () => media
+  const state = mount('llm/LLMConfig')
+  await flush()
+  state.selectCategory('presets')
+  state.modelForm = {dirty: true, saving: false}
+  state.selectCategory('executor')
+  await vue.nextTick()
+  assert.deepEqual(scrolls, [])
+
+  confirmResult = true
+  state.selectCategory('executor')
+  await vue.nextTick()
+  assert.deepEqual(scrolls, [{top: 0, behavior: 'instant'}])
+
+  media.matches = false
+  media.dispatchEvent(new Event('change'))
+  state.selectCategory('memory')
+  await vue.nextTick()
+  assert.equal(state.selectedCategory, 'memory')
+  assert.equal(scrolls.length, 1)
+})
+
+test('model statistics follow Router channels and clear only the selected scope', async () => {
+  const deleted = []
+  const stats = {routerLlm: {0: {totalRequests: 2}}, routerJev: {1: {totalRequests: 3}}}
+  globalThis.fetch = async (url, options) => {
+    if (options?.method === 'DELETE') {
+      deleted.push(url)
+      return response({success: true})
+    }
+    return response(url.endsWith('stats') ? {stats} : {routerLlm: [{}], routerJev: [{}, {}]})
+  }
+  const state = mount('llm/LLMConfig')
+  await flush()
+  assert.equal(state.statsProps, undefined)
+  state.selectCategory('router')
+  state.modelForm = {dirty: false, saving: false, slotSummary: {index: 0, count: 1}}
+  assert.equal(state.statsProps.stats[0].totalRequests, 2)
+  await state.clearRoleStats(0)
+  state.changeRouterChannel({currentTarget: {value: 'routerJev'}})
+  state.modelForm.slotSummary = {index: 1, count: 2}
+  assert.equal(state.statsProps.stats[1].totalRequests, 3)
+  await state.clearRoleStats(state.statsProps.slot.index)
+  await state.clearRoleStats(null)
+  assert.deepEqual(deleted, [
+    '/admin/api/llm-request-stats?role=routerLlm&slot=0',
+    '/admin/api/llm-request-stats?role=routerJev&slot=1',
+    '/admin/api/llm-request-stats?role=routerJev'
+  ])
+})
+
 test('switching model categories or Router channels protects the active form', async () => {
   globalThis.fetch = async url => url === '/admin/api/llm-request-stats'
     ? response({stats: {}})
     : response({routerJevEnabled: false, routerLlm: [{model: 'r'}], routerJev: [{model: 'j'}], executor: [{model: 'e'}], memory: [{model: 'm'}]})
   const state = mount('llm/LLMConfig')
   await flush()
+  assert.equal(state.selectedCategory, 'presets')
   assert.deepEqual(state.routerChannels.map(tab => tab.key), ['routerLlm', 'routerJev'])
   assert.ok(!state.modelTabs.some(tab => tab.key === 'routerJev'))
+  state.selectCategory('router')
   state.modelForm = {dirty: true, saving: false}
   const radio = {value: 'routerJev', checked: true}
   state.changeRouterChannel({currentTarget: radio})

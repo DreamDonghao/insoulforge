@@ -45,11 +45,13 @@ namespace insoulforge {
         // id 按插入序递增，倒序遍历到边界即可停止；返回新的在前
         std::vector<HttpTraceEntry> result;
         for (const auto &entry: m_entries | std::views::reverse) {
-            if (entry.id <= afterId)
+            if (entry.id <= afterId) {
                 break;
+            }
             result.push_back(entry);
-            if (result.size() >= limit)
+            if (result.size() >= limit) {
                 break;
+            }
         }
         return result;
     }
@@ -57,10 +59,12 @@ namespace insoulforge {
     auto HttpTrace::find(const u64 id) const -> std::optional<HttpTraceEntry> {
         std::lock_guard lock(m_mutex);
         for (const auto &entry: m_entries | std::views::reverse) {
-            if (entry.id == id)
+            if (entry.id == id) {
                 return entry;
-            if (entry.id < id)
+            }
+            if (entry.id < id) {
                 break;
+            }
         }
         return std::nullopt;
     }

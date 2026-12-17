@@ -3,12 +3,13 @@
  * @file LLMConfig.vue
  * @brief LLM 配置管理组件（含 Router LLM / Router Jev 双通道、优先级模型队列与稳定性统计）
  */
-import {computed, inject, onMounted, reactive, ref, type Ref} from 'vue'
+import {computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, type Ref} from 'vue'
 import type {ApiResponse, LLMConfig, LLMConfigsPayload, LLMPreset, LLMRoleName, ModelSlotStats, RouterJevActionCriteria} from '../../vite-env'
 
 import {confirmDiscard} from '../../composables/useUnsavedChanges'
 import {useAdminWebSocket} from '../../composables/useAdminWebSocket'
 import {useCoalescedRefresh} from '../../composables/useCoalescedRefresh'
+import LLMRequestStats from './LLMRequestStats.vue'
 import ModalDialog from '../../components/ModalDialog.vue'
 import RequestError from '../../components/RequestError.vue'
 import {requestJson, requestError} from '../../utils/api'
@@ -30,35 +31,50 @@ const llmLabels: Record<string, string> = {
   memory: '记忆维护',
   embedding: '向量化'
 }
-const modelTabs = llmCategories.map(key => ({key, label: llmLabels[key] || key}))
+const modelTabs = llmCategories.map(key => ({
+  key,
+  label: llmLabels[key] || key,
+  dividerAfter: key === 'presets'
+}))
+
+const useVerticalTabs = ref(false)
+let verticalTabsMedia: MediaQueryList | undefined
+const updateVerticalTabs = (): void => {
+  useVerticalTabs.value = verticalTabsMedia?.matches ?? false
+}
 
 const routerChannels: {key: 'routerLlm' | 'routerJev', label: string}[] = [
   {key: 'routerLlm', label: 'Router LLM'},
   {key: 'routerJev', label: 'Router Jev'}
 ]
 
+const presetIntro = '将常用的接口连接与模型名称保存为预设，即可在各功能中一键选用和快速切换。修改预设并保存后，所有关联该预设的模型将同步更新。'
+
 const roleUsages: Record<LLMRoleName, string> = {
   routerLlm: 'Router 的通用大模型决策通道。私聊直接使用；群聊在未启用 Router Jev、Jev 未采纳或请求失败时使用。',
   routerJev: 'Router 的群聊快速决策通道（可选）。启用后群聊优先请求 Router Jev；结果不明确、置信度不足或请求失败时交由 Router LLM 判断。',
-  executor: '用途：对话回复生成与工具调用循环。单轮请求失败时按列表顺序尝试下一模型，下一轮仍从首项开始。',
-  executorThinking: '用途：深度思考工具（deep_think）的推理求解阶段，最终回复仍由 Executor 组织。',
-  image: '用途：入站图片/动图识别描述及原图问答。',
-  asr: '用途：自动转写已启用会话的语音。填写 API 密钥后启用，按顺序使用首项可用服务识别。',
-  imageGeneration: '用途：异步文生图与参考图编辑，生成完成后直接发送到会话。',
-  memory: '用途：人物记忆提取、会话记忆整理与每日人物档案整理/压缩。',
-  embedding: '用途：长期记忆向量化（记忆写入与相似度检索时计算文本向量）。'
+  executor: '对话回复生成与工具调用循环。单轮请求失败时按列表顺序尝试下一模型，下一轮仍从首项开始。',
+  executorThinking: '深度思考工具（deep_think）的推理求解阶段，最终回复仍由 Executor 组织。',
+  image: '入站图片/动图识别描述及原图问答。',
+  asr: '自动转写已启用会话的语音。填写 API 密钥后启用，按顺序使用首项可用服务识别。',
+  imageGeneration: '异步文生图与参考图编辑，生成完成后直接发送到会话。',
+  memory: '人物记忆提取、会话记忆整理与每日人物档案整理/压缩。',
+  embedding: '长期记忆向量化（记忆写入与相似度检索时计算文本向量）。'
 }
 
-const selectedCategory: Ref<string> = ref('router')
+const selectedCategory: Ref<string> = ref('presets')
 const selectedRouterChannel: Ref<'routerLlm' | 'routerJev'> = ref('routerLlm')
 const activeRole = computed<LLMRoleName>(() =>
   selectedCategory.value === 'router' ? selectedRouterChannel.value : (selectedCategory.value as LLMRoleName)
+)
+const pageSubtitle = computed<string>(() =>
+  selectedCategory.value === 'presets' ? presetIntro : roleUsages[activeRole.value]
 )
 
 const presets = ref<LLMPreset[]>([])
 const presetSlot = ref<LLMConfig | null>(null)
 const presetDialog = ref<{dirty: boolean, saving: boolean} | null>(null)
-const modelForm = ref<{dirty: boolean, saving: boolean} | null>(null)
+const modelForm = ref<{dirty: boolean, saving: boolean, slotSummary?: {index: number, count: number}} | null>(null)
 const presetUsage = computed(() => {
   const usage = new Map<string, string[]>()
   for (const [role, models] of Object.entries(llmConfigs)) {
@@ -67,7 +83,7 @@ const presetUsage = computed(() => {
     models.forEach((model, index) => {
       if (!model.presetId) return
       const labels = usage.get(model.presetId) ?? []
-      labels.push(models.length > 1 ? `${roleLabel} · 模型${index + 1}` : roleLabel)
+      labels.push(models.length > 1 ? `${roleLabel} · #${index + 1}` : roleLabel)
       usage.set(model.presetId, labels)
     })
   }
@@ -84,6 +100,9 @@ const canSwitchModel = (): boolean => {
 const selectCategory = (name: string): void => {
   if (name === selectedCategory.value || !canSwitchModel()) return
   selectedCategory.value = name
+  if (useVerticalTabs.value) {
+    void nextTick(() => window.scrollTo({top: 0, behavior: 'instant'}))
+  }
 }
 
 const closePresetDialog = (): void => {
@@ -118,6 +137,12 @@ const routerJevEnabled = ref(false)
 const routerJevActionCriteria = ref<RouterJevActionCriteria>()
 const requestStats = ref<Record<string, Record<string, ModelSlotStats>>>({})
 const clearingStats = ref(false)
+
+const statsProps = computed(() => {
+  const slot = modelForm.value?.slotSummary
+  if (selectedCategory.value === 'presets' || !slot) return
+  return {role: activeRole.value, slot, stats: requestStats.value[activeRole.value], clearing: clearingStats.value}
+})
 
 const loading = ref(false)
 const loadError = ref('')
@@ -161,7 +186,16 @@ const loadConfigs = async (): Promise<void> => {
   }
 }
 
-onMounted(loadConfigs)
+onMounted(() => {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    verticalTabsMedia = window.matchMedia('(min-width: 1280px)')
+    updateVerticalTabs()
+    verticalTabsMedia.addEventListener('change', updateVerticalTabs)
+  }
+  void loadConfigs()
+})
+
+onBeforeUnmount(() => verticalTabsMedia?.removeEventListener('change', updateVerticalTabs))
 
 useAdminWebSocket(event => {
   try {
@@ -194,7 +228,7 @@ const clearRoleStats = async (slotIndex: number | null): Promise<void> => {
     const resp = await fetch(`/admin/api/llm-request-stats?${params.toString()}`, {method: 'DELETE'})
     const data: ApiResponse = await resp.json()
     if (resp.ok && data.success) {
-      showToast?.(slotIndex === null ? '已清空全部请求统计' : `已清空模型${slotIndex + 1}请求统计`)
+      showToast?.(slotIndex === null ? '已清空该功能的全部请求统计' : `已清空 #${slotIndex + 1} 的请求统计`)
       await refreshStats()
     } else {
       showToast?.(data.error || '清空请求统计失败', true)
@@ -211,20 +245,23 @@ const clearRoleStats = async (slotIndex: number | null): Promise<void> => {
   <div>
     <div class="page-header">
       <h1 class="page-title">模型配置</h1>
-      <p class="page-subtitle">管理可复用的模型预设，配置各功能的候选模型队列与请求参数</p>
+      <p class="page-subtitle">{{ pageSubtitle }}</p>
     </div>
 
     <RequestError :message="loadError" :busy="loading" @retry="loadConfigs"/>
     <p v-if="loading" role="status">加载中…</p>
-    <SlidingTabs v-if="!loadError && !loading" :model-value="selectedCategory" @update:model-value="selectCategory" :items="modelTabs" label="模型功能" id-prefix="model-config">
+    <SlidingTabs v-if="!loadError && !loading" :model-value="selectedCategory" @update:model-value="selectCategory" :items="modelTabs" label="模型功能" id-prefix="model-config" :orientation="useVerticalTabs ? 'vertical' : 'horizontal'">
+      <template #aside>
+        <LLMRequestStats v-if="useVerticalTabs && statsProps" v-bind="statsProps" aside @clear="clearRoleStats"/>
+      </template>
       <template #panel>
         <div v-if="selectedCategory === 'presets'" class="model-panel">
           <LLMPresetForm ref="modelForm" :presets="presets" :usage="presetUsage"
                          @saved="presets = $event"/>
         </div>
         <div v-else :key="selectedCategory" class="model-panel">
-          <div class="role-toolbar">
-            <fieldset v-if="selectedCategory === 'router'" class="router-channel-group" :disabled="modelForm?.saving">
+          <div v-if="selectedCategory === 'router'" class="role-toolbar">
+            <fieldset class="router-channel-group" :disabled="modelForm?.saving">
               <legend class="sr-only">Router 决策通道</legend>
               <label v-for="channel in routerChannels" :key="channel.key"
                      class="channel-option" :class="{checked: selectedRouterChannel === channel.key}">
@@ -234,18 +271,15 @@ const clearRoleStats = async (slotIndex: number | null): Promise<void> => {
                 <span>{{ channel.label }}</span>
               </label>
             </fieldset>
-            <p class="form-hint role-hint">{{ roleUsages[activeRole] }}</p>
           </div>
           <LLMModelForm v-if="llmConfigs[activeRole]" :key="activeRole" ref="modelForm"
                         :name="activeRole" :presets="presets" :initial-models="llmConfigs[activeRole]"
                         :initial-enabled="routerJevEnabled"
                         :initial-action-criteria="routerJevActionCriteria"
-                        :role-stats="requestStats[activeRole]"
-                        :clearing-stats="clearingStats"
                         @saved="updateConfig"
-                        @clear-stats="clearRoleStats"
                         @manage-presets="selectCategory('presets')"
                         @create-preset-from-slot="presetSlot = $event"/>
+          <LLMRequestStats v-if="!useVerticalTabs && statsProps" v-bind="statsProps" @clear="clearRoleStats"/>
         </div>
       </template>
     </SlidingTabs>
@@ -287,13 +321,8 @@ const clearRoleStats = async (slotIndex: number | null): Promise<void> => {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 16px;
-  max-width: 1120px;
+  max-width: 960px;
   margin-bottom: 12px;
-}
-
-.role-hint {
-  margin: 0;
-  flex: 1 1 280px;
 }
 
 .router-channel-group {

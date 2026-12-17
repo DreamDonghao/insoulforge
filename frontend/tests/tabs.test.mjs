@@ -17,9 +17,10 @@ new Function('require', 'module', 'exports', outputText)(() => vue, module, modu
 const template = compileTemplate({source: descriptor.template.content, filename: 'SlidingTabs.vue', id: 'tabs-test', compilerOptions: {mode: 'function'}})
 assert.deepEqual(template.errors, [])
 const render = new Function('Vue', template.code)(vue)
-function tabs(accept = true, idPrefix = 'example') {
-  const props = vue.reactive({modelValue: 'first', label: '配置类别', idPrefix, itemMinWidth: 104,
-    items: [{key: 'first', label: '第一项'}, {key: 'second', label: '第二项'}, {key: 'third', label: '第三项'}]})
+function tabs(accept = true, idPrefix = 'example', extraProps = {}) {
+  const props = vue.reactive({modelValue: 'first', label: '配置类别', idPrefix, itemMinWidth: 104, orientation: 'horizontal',
+    items: [{key: 'first', label: '第一项'}, {key: 'second', label: '第二项'}, {key: 'third', label: '第三项'}],
+    ...extraProps})
   const emitted = [], focused = [], scrolled = []
   const scope = vue.effectScope()
   const state = vue.proxyRefs(scope.run(() => module.exports.default.setup(props, {
@@ -27,8 +28,8 @@ function tabs(accept = true, idPrefix = 'example') {
   })))
   state.tablist = {querySelector: selector => ({focus: () => focused.push(selector), scrollIntoView: () => scrolled.push(selector)})}
   return {state, props, emitted, focused, scrolled, dispose: () => scope.stop(),
-    html: () => renderToString(vue.createSSRApp({render: () => vue.h({setup: () => ({...state, ...props}), render}, {},
-      {panel: ({item}) => vue.h('p', `Panel ${item.key}`)})}))}
+    html: (extraSlots = {}) => renderToString(vue.createSSRApp({render: () => vue.h({setup: () => ({...state, ...props}), render}, {},
+      {panel: ({item}) => vue.h('p', `Panel ${item.key}`), ...extraSlots})}))}
 }
 function press(view, key, item) {
   const event = {key, prevented: false, preventDefault() { this.prevented = true }}
@@ -85,4 +86,31 @@ test('all tabs have matching labelled panels; only the selected panel mounts its
     assert.equal(html.includes('Panel first'), false)
     assert.notEqual(view.state.tabId('first'), other.state.tabId('first'))
   } finally { view.dispose(); other.dispose() }
+})
+
+test('vertical orientation uses ArrowUp/ArrowDown, sets vertical ARIA semantics, and supports item dividers', async () => {
+  const view = tabs(true, 'vertical', {
+    orientation: 'vertical',
+    items: [{key: 'first', label: '第一项', dividerAfter: true}, {key: 'second', label: '第二项'}, {key: 'third', label: '第三项'}]
+  })
+  try {
+    const html = await view.html({aside: () => vue.h('aside', 'Aside summary')})
+    assert.ok(html.includes('aria-orientation="vertical"'))
+    assert.ok(html.includes('is-vertical'))
+    assert.ok(html.includes('divider-after'))
+    assert.ok(html.includes('上下方向键'))
+    assert.ok(html.includes('Aside summary'))
+    assert.equal(press(view, 'ArrowRight', 'first').prevented, false)
+    assert.equal(view.state.focusedKey, 'first')
+    assert.equal(press(view, 'ArrowUp', 'first').prevented, true)
+    assert.equal(view.state.focusedKey, 'third')
+    assert.equal(press(view, 'ArrowDown', 'third').prevented, true)
+    assert.equal(view.state.focusedKey, 'first')
+    press(view, 'End', 'first')
+    assert.equal(view.state.focusedKey, 'third')
+    press(view, 'Home', 'third')
+    assert.equal(view.state.focusedKey, 'first')
+    assert.equal(view.props.modelValue, 'first')
+    assert.deepEqual(view.emitted, [])
+  } finally { view.dispose() }
 })

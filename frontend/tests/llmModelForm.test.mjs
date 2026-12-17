@@ -50,8 +50,6 @@ function form(name = 'imageGeneration', overrides = {}, extraProps = {}) {
     initialModels: Array.isArray(overrides) ? overrides.map(item => defaultModel(item)) : [defaultModel(overrides)],
     initialEnabled: false,
     initialActionCriteria: name === 'routerJev' ? {skip: '已回答', reply: '还有问题', unclear: '待确认'} : undefined,
-    roleStats: {},
-    clearingStats: false,
     ...extraProps
   })
   const scope = vue.effectScope()
@@ -141,26 +139,42 @@ test('model proxy is opt-in and retains the address when disabled', async () => 
   }
 })
 
-test('priority queue supports adding, reordering, removing fallback models and displaying per-slot stats', async () => {
-  const view = form('routerLlm', [{model: 'primary-router', path: '/chat/completions'}], {
-    roleStats: {
-      '0': {totalRequests: 20, totalFailures: 2, totalSuccessRate: 90, last24hRequests: 10, last24hFailures: 1, last24hSuccessRate: 90},
-      '1': {totalRequests: 5, totalFailures: 0, totalSuccessRate: 100, last24hRequests: 5, last24hFailures: 0, last24hSuccessRate: 100}
-    }
-  })
+const statsSource = readFileSync(new URL('../src/features/llm/LLMRequestStats.vue', import.meta.url), 'utf8')
+const statsScript = compileScript(parse(statsSource).descriptor, {id: 'stats', inlineTemplate: true})
+const statsModule = {exports: {}}
+new Function('require', 'module', 'exports', ts.transpileModule(statsScript.content, {
+  compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020}
+}).outputText)(name => loadDependency(name), statsModule, statsModule.exports)
+
+test('both stats layouts follow list positions and allow clearing deleted model history', async () => {
+  const view = form('routerLlm', [{model: 'primary-router', path: '/chat/completions'}])
+  const stats = {
+    '0': {totalRequests: 20, totalFailures: 2, totalSuccessRate: 90, last24hRequests: 10, last24hFailures: 1, last24hSuccessRate: 90},
+    '1': {totalRequests: 5, totalFailures: 0, totalSuccessRate: 100, last24hRequests: 5, last24hFailures: 0, last24hSuccessRate: 100}
+  }
+  const renderStats = aside => renderToString(vue.createSSRApp(statsModule.exports.default, {
+    role: 'routerLlm', slot: view.state.slotSummary, stats, clearing: false, aside
+  }))
   try {
-    let html = await view.html()
+    let html = await renderStats(false)
     assert.ok(html.includes('routerLlm:0') && html.includes('90.0%'))
+    assert.ok(!html.includes('#1 请求稳定性'))
     view.state.addModelSlot()
     assert.equal(view.state.models.length, 2)
     assert.equal(view.state.activeSlot, 1)
     assert.equal(view.state.activeConfig.maxRetries, 0)
     view.state.activeConfig.baseUrl = 'https://backup.example.com/v1'
     view.state.activeConfig.model = 'backup-router'
-    html = await view.html()
+    html = await renderStats(true)
+    assert.ok(html.includes('#2 请求稳定性'))
     assert.ok(html.includes('routerLlm:1') && html.includes('100.0%'))
     view.state.moveModelSlot(-1)
     assert.equal(view.state.activeSlot, 0)
+    for (const aside of [true, false]) {
+      html = await renderStats(aside)
+      assert.ok(html.includes('#1 请求稳定性') && html.includes('90.0%'))
+      assert.ok(!html.includes('backup-router'))
+    }
     assert.equal(view.state.models[0].model, 'backup-router')
     assert.equal(view.state.models[1].model, 'primary-router')
     await view.state.saveLLMConfig()
@@ -168,9 +182,30 @@ test('priority queue supports adding, reordering, removing fallback models and d
     view.state.removeModelSlot(0)
     assert.equal(view.state.models.length, 1)
     assert.equal(view.state.models[0].model, 'primary-router')
+    delete stats[0]
+    for (const aside of [true, false]) {
+      html = await renderStats(aside)
+      assert.match(html, /disabled[^>]*>清空当前统计/)
+      assert.ok(html.includes('清空全部统计'))
+    }
+    delete stats[1]
+    assert.ok(!(await renderStats(false)).includes('清空全部统计'))
   } finally {
     view.dispose()
   }
+})
+
+test('queue labels include the preset name even when models match', async () => {
+  const presets = ['primary', 'backup'].map(id => ({id, name: id, model: 'same-model'}))
+  const view = form('executor', presets.map(({id}) => ({presetId: id})), {presets})
+  try {
+    const buttons = (await view.html()).match(/<button[^>]*role="tab"[^>]*>.*?<\/button>/gs)
+    assert.equal(buttons.length, 2)
+    buttons.forEach((button, index) => {
+      assert.ok(!button.includes('aria-label='))
+      assert.ok(button.includes(presets[index].name) && button.includes('same-model'))
+    })
+  } finally { view.dispose() }
 })
 
 test('all model forms show and save independent request timeout and retry settings', async () => {

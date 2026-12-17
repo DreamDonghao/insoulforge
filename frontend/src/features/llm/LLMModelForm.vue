@@ -5,7 +5,7 @@ import FieldError from '../../components/FieldError.vue'
 import FieldHelp from '../../components/FieldHelp.vue'
 import {I32_MAX, numberError} from '../../utils/validation'
 import {useUnsavedChanges} from '../../composables/useUnsavedChanges'
-import type {ApiResponse, LLMConfig, LLMPreset, ModelSlotStats, RouterJevActionCriteria} from '../../vite-env'
+import type {ApiResponse, LLMConfig, LLMPreset, RouterJevActionCriteria} from '../../vite-env'
 
 const MAX_MODELS_PER_ROLE = 10
 
@@ -16,13 +16,10 @@ const props = defineProps<{
   initialConfig?: LLMConfig
   initialEnabled?: boolean
   initialActionCriteria?: RouterJevActionCriteria
-  roleStats?: Record<string, ModelSlotStats>
-  clearingStats?: boolean
 }>()
 
 const emit = defineEmits<{
   saved: [name: string, models: LLMConfig[], enabled?: boolean, actionCriteria?: RouterJevActionCriteria]
-  clearStats: [slotIndex: number | null]
   managePresets: []
   createPresetFromSlot: [slot: LLMConfig]
 }>()
@@ -333,8 +330,6 @@ const moveModelSlot = (offset: -1 | 1): void => {
   activeSlot.value = target
 }
 
-const slotTitle = (index: number): string => `模型${index + 1}`
-
 const slotBadgeText = (cfg: LLMConfig): string => {
   if (props.name === 'asr') {
     if (cfg.presetId) return presetFor(cfg)?.name ?? '预设不存在'
@@ -347,25 +342,9 @@ const slotBadgeText = (cfg: LLMConfig): string => {
   }
   return presetFor(cfg)?.model?.trim() || cfg.model?.trim() || '未配置'
 }
+const activeSlotBadge = computed<string>(() => slotBadgeText(activeConfig.value))
 
-const currentSlotStats = computed<ModelSlotStats>(() => {
-  const raw = props.roleStats?.[String(activeSlot.value)]
-  return raw ?? {
-    totalRequests: 0,
-    totalFailures: 0,
-    totalSuccessRate: 0,
-    last24hRequests: 0,
-    last24hFailures: 0,
-    last24hSuccessRate: 0,
-  }
-})
-
-const hasAnyRoleStats = computed<boolean>(() =>
-  Boolean(props.roleStats && Object.values(props.roleStats).some(item => item.totalRequests > 0))
-)
-
-const fmtCount = (n: number): string => n.toLocaleString()
-const fmtRate = (requests: number, rate: number): string => requests > 0 ? `${rate.toFixed(1)}%` : '—'
+const slotSummary = computed(() => ({index: activeSlot.value, count: models.value.length}))
 
 const sanitizeSlotForSubmit = (item: LLMConfig): Partial<LLMConfig> => {
   const copy: Partial<LLMConfig> = {...item}
@@ -447,7 +426,7 @@ const saveLLMConfig = async (): Promise<void> => {
   }
 }
 
-defineExpose({dirty, saving, models, activeSlot, activeConfig, activePreset, routerJevEnabled, choosePreset, detachPresetToManual, addModelSlot, removeModelSlot, moveModelSlot, selectSlot, saveLLMConfig})
+defineExpose({dirty, saving, slotSummary})
 </script>
 
 <template>
@@ -492,7 +471,8 @@ defineExpose({dirty, saving, models, activeSlot, activeConfig, activePreset, rou
                   class="slot-pill" :class="{active: idx === activeSlot}"
                   :aria-selected="idx === activeSlot"
                   @click="selectSlot(idx)">
-            <span class="slot-pill-order">{{ slotTitle(idx) }}</span>
+            <span class="sr-only">模型 {{ idx + 1 }}，</span>
+            <span class="slot-order-label" aria-hidden="true">#{{ idx + 1 }}</span>
             <span v-if="presetFor(item) && name !== 'asr'" class="slot-pill-preset">{{ presetFor(item)?.name }}</span>
             <code class="slot-pill-model">{{ slotBadgeText(item) }}</code>
           </button>
@@ -510,9 +490,24 @@ defineExpose({dirty, saving, models, activeSlot, activeConfig, activePreset, rou
     </section>
 
     <section class="config-section">
-      <div class="section-header">
-        <h2 class="section-title">接口与模型</h2>
-        <span v-if="models.length > 1" class="slot-context-tag">{{ slotTitle(activeSlot) }}</span>
+      <div class="section-header section-header-split">
+        <div class="section-heading-group">
+          <h2 class="section-title">接口与模型</h2>
+          <span v-if="models.length > 1" class="slot-context-tag" :title="activeSlotBadge">
+            <span class="slot-order-label is-active" aria-hidden="true">#{{ activeSlot + 1 }}</span>
+            <code class="slot-context-model">{{ activeSlotBadge }}</code>
+          </span>
+        </div>
+        <div class="preset-inline-actions">
+          <button v-if="!activeConfig.presetId && activeConfig.baseUrl?.trim() && activeConfig.apiKey?.trim()"
+                  type="button" class="btn btn-secondary btn-sm" :disabled="saving"
+                  @click="emit('createPresetFromSlot', activeConfig)">
+            保存为预设
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="saving" @click="emit('managePresets')">
+            {{ presets?.length ? '管理预设' : '新建预设' }}
+          </button>
+        </div>
       </div>
       <div v-if="name === 'imageGeneration'" class="form-group">
         <label :for="fieldId('apiType')" class="form-label">接口类型</label>
@@ -541,16 +536,6 @@ defineExpose({dirty, saving, models, activeSlot, activeConfig, activePreset, rou
             {{ preset.name }}{{ preset.model?.trim() && name !== 'asr' ? ' · ' + preset.model.trim() : '' }}
           </option>
         </select>
-        <div class="preset-inline-actions">
-          <button v-if="!activeConfig.presetId && activeConfig.baseUrl?.trim() && activeConfig.apiKey?.trim()"
-                  type="button" class="btn btn-secondary btn-sm" :disabled="saving"
-                  @click="emit('createPresetFromSlot', activeConfig)">
-            保存为预设
-          </button>
-          <button type="button" class="btn btn-secondary btn-sm" :disabled="saving" @click="emit('managePresets')">
-            {{ presets?.length ? '管理预设' : '新建预设' }}
-          </button>
-        </div>
         <FieldError :field="fieldId('presetId')" :message="errors[fieldId('presetId')]"/>
       </div>
       <div v-if="activePreset" class="preset-summary" role="region" aria-label="当前预设生效信息">
@@ -603,11 +588,11 @@ defineExpose({dirty, saving, models, activeSlot, activeConfig, activePreset, rou
         <FieldError :field="fieldId('model')" :message="errors[fieldId('model')]"/>
       </div>
       <div v-if="!activePreset && !activeConfig.presetId" class="form-group checkbox-field">
-        <div class="checkbox-description">
+        <div class="field-label">
           <label :for="fieldId('proxyEnabled')" class="form-label">启用出站代理</label>
-          <p :id="fieldId('proxyEnabled') + '-hint'" class="setting-summary">关闭时直连，已填写的地址会保留。</p>
+          <FieldHelp :id="fieldId('proxyEnabled-details')" label="启用出站代理">关闭时直连，已填写的地址会保留。</FieldHelp>
         </div>
-        <input :id="fieldId('proxyEnabled')" v-model="activeConfig.proxyEnabled" type="checkbox" :disabled="saving" :aria-describedby="fieldId('proxyEnabled') + '-hint'">
+        <input :id="fieldId('proxyEnabled')" v-model="activeConfig.proxyEnabled" type="checkbox" :disabled="saving" :aria-describedby="fieldId('proxyEnabled-details')">
       </div>
       <div v-if="!activePreset && !activeConfig.presetId && activeConfig.proxyEnabled" class="form-group">
         <label :for="fieldId('proxyUrl')" class="form-label">代理地址</label>
@@ -615,17 +600,6 @@ defineExpose({dirty, saving, models, activeSlot, activeConfig, activePreset, rou
         <p :id="fieldId('proxyUrl') + '-hint'" class="form-hint">使用无需认证的 HTTP 代理。访问 HTTPS 接口时，代理须支持 CONNECT。</p>
         <FieldError :field="fieldId('proxyUrl')" :message="errors[fieldId('proxyUrl')]"/>
       </div>
-      <div v-for="field in (name === 'asr' ? requestFields.slice(0, 1) : requestFields)" :key="field.key" class="form-group numeric-field">
-        <div v-if="field.help" class="field-label">
-          <label :for="fieldId(field.key)" class="form-label">{{ field.label }}</label>
-          <FieldHelp :id="fieldId(field.key + '-details')" :label="field.label">{{ field.help }}</FieldHelp>
-        </div>
-        <label v-else :for="fieldId(field.key)" class="form-label">{{ field.label }}</label>
-        <input v-bind="fieldAttrs(fieldId(field.key), fieldId(field.key) + '-hint')" :disabled="saving" v-model.number="activeConfig[field.key]" class="form-input" type="number" :min="field.minimum" :max="field.maximum" :step="field.step">
-        <p :id="fieldId(field.key) + '-hint'" class="form-hint range-hint">{{ field.hint }}</p>
-        <FieldError :field="fieldId(field.key)" :message="errors[fieldId(field.key)]"/>
-      </div>
-      <p v-if="name === 'imageGeneration'" class="important-note">生图超时不代表服务端未完成，开启重试或自动切换到备用模型可能重复生成并计费，默认不重试。</p>
       <p v-if="name === 'embedding'" class="important-note">配置多个向量化节点时，请确保主备节点使用相同向量模型（一致的向量空间与维度），否则新旧长期记忆无法互相检索。</p>
     </section>
 
@@ -642,24 +616,18 @@ defineExpose({dirty, saving, models, activeSlot, activeConfig, activePreset, rou
         <FieldError :field="fieldId(field.key)" :message="errors[fieldId(field.key)]"/>
       </div>
       <div v-if="isReplyModel" class="form-group checkbox-field">
-        <div class="checkbox-description">
-          <div class="field-label">
-            <label :for="fieldId('promptCacheKeyEnabled')" class="form-label">发送提示词缓存键</label>
-            <FieldHelp :id="fieldId('promptCacheKeyEnabled-details')" label="发送提示词缓存键">默认关闭。开启后发送按会话生成的 prompt_cache_key，例如 insoulforge:executor:group:123456。</FieldHelp>
-          </div>
-          <p :id="fieldId('promptCacheKeyEnabled') + '-hint'" class="setting-summary">需接口支持，是否命中缓存由服务端决定。</p>
+        <div class="field-label">
+          <label :for="fieldId('promptCacheKeyEnabled')" class="form-label">发送提示词缓存键</label>
+          <FieldHelp :id="fieldId('promptCacheKeyEnabled-details')" label="发送提示词缓存键">默认关闭。开启后发送按会话生成的 prompt_cache_key（如 insoulforge:executor:group:123456）。需接口支持，是否命中缓存由服务端决定。</FieldHelp>
         </div>
-        <input :id="fieldId('promptCacheKeyEnabled')" v-model="activeConfig.promptCacheKeyEnabled" type="checkbox" :disabled="saving" :aria-describedby="fieldId('promptCacheKeyEnabled') + '-hint'">
+        <input :id="fieldId('promptCacheKeyEnabled')" v-model="activeConfig.promptCacheKeyEnabled" type="checkbox" :disabled="saving" :aria-describedby="fieldId('promptCacheKeyEnabled-details')">
       </div>
       <div v-if="isReplyModel" class="form-group checkbox-field">
-        <div class="checkbox-description">
-          <div class="field-label">
-            <label :for="fieldId('sessionMarkerEnabled')" class="form-label">首条用户消息发送会话标识</label>
-            <FieldHelp :id="fieldId('sessionMarkerEnabled-details')" label="首条用户消息发送会话标识">默认关闭。开启后在系统消息后插入独立的会话标识，例如 insoulforge:executor:group:123456，原对话上下文紧随其后。</FieldHelp>
-          </div>
-          <p :id="fieldId('sessionMarkerEnabled') + '-hint'" class="setting-summary">适用于按首条用户消息识别会话的接口。</p>
+        <div class="field-label">
+          <label :for="fieldId('sessionMarkerEnabled')" class="form-label">首条用户消息发送会话标识</label>
+          <FieldHelp :id="fieldId('sessionMarkerEnabled-details')" label="首条用户消息发送会话标识">默认关闭。适用于按首条用户消息识别会话的接口；开启后在系统消息后插入独立的会话标识（如 insoulforge:executor:group:123456），原对话上下文紧随其后。</FieldHelp>
         </div>
-        <input :id="fieldId('sessionMarkerEnabled')" v-model="activeConfig.sessionMarkerEnabled" type="checkbox" :disabled="saving" :aria-describedby="fieldId('sessionMarkerEnabled') + '-hint'">
+        <input :id="fieldId('sessionMarkerEnabled')" v-model="activeConfig.sessionMarkerEnabled" type="checkbox" :disabled="saving" :aria-describedby="fieldId('sessionMarkerEnabled-details')">
       </div>
       <div v-if="hasGenerationParameters" class="form-group">
         <div class="field-label">
@@ -680,71 +648,61 @@ defineExpose({dirty, saving, models, activeSlot, activeConfig, activePreset, rou
       </div>
     </section>
 
+    <section class="config-section">
+      <h2 class="section-title">请求参数</h2>
+      <div v-for="field in (name === 'asr' ? requestFields.slice(0, 1) : requestFields)" :key="field.key" class="form-group numeric-field">
+        <div v-if="field.help" class="field-label">
+          <label :for="fieldId(field.key)" class="form-label">{{ field.label }}</label>
+          <FieldHelp :id="fieldId(field.key + '-details')" :label="field.label">{{ field.help }}</FieldHelp>
+        </div>
+        <label v-else :for="fieldId(field.key)" class="form-label">{{ field.label }}</label>
+        <input v-bind="fieldAttrs(fieldId(field.key), fieldId(field.key) + '-hint')" :disabled="saving" v-model.number="activeConfig[field.key]" class="form-input" type="number" :min="field.minimum" :max="field.maximum" :step="field.step">
+        <p :id="fieldId(field.key) + '-hint'" class="form-hint range-hint">{{ field.hint }}</p>
+        <FieldError :field="fieldId(field.key)" :message="errors[fieldId(field.key)]"/>
+      </div>
+      <p v-if="name === 'imageGeneration'" class="important-note">生图超时不代表服务端未完成，开启重试或自动切换到备用模型可能重复生成并计费，默认不重试。</p>
+    </section>
+
     <div class="save-actions">
       <button :disabled="saving" class="btn btn-primary" type="submit">{{ saving ? '保存中...' : '保存配置' }}</button>
       <p class="save-hint" :class="{'has-changes': dirty}" role="status">{{ dirty ? '有未保存的修改' : '修改后需保存' }}</p>
     </div>
-
-    <section class="config-section stats-section" aria-label="请求稳定性统计" :data-slot="`${name}:${activeSlot}`">
-      <div class="stats-row">
-        <div class="stats-heading">
-          <h2 class="section-title stats-title">请求稳定性</h2>
-          <span v-if="models.length > 1" class="slot-context-tag">{{ slotTitle(activeSlot) }}</span>
-          <FieldHelp :id="`model-${name}-${activeSlot}-stats-help`" label="请求稳定性">
-            按队列顺位统计每次实际发起的请求（含重试）；修改模型名称不会清空记录，删除末尾模型后历史记录仍保留。
-          </FieldHelp>
-        </div>
-        <div class="stats-inline">
-          <div class="stat-group">
-            <span class="stat-group-label">近 24 小时</span>
-            <span class="stat-item">请求 <strong>{{ fmtCount(currentSlotStats.last24hRequests) }}</strong></span>
-            <span class="stat-item">失败 <strong :class="{'has-failures': currentSlotStats.last24hFailures > 0}">{{ fmtCount(currentSlotStats.last24hFailures) }}</strong></span>
-            <span class="stat-item">成功率 <strong>{{ fmtRate(currentSlotStats.last24hRequests, currentSlotStats.last24hSuccessRate) }}</strong></span>
-          </div>
-          <div class="stat-group">
-            <span class="stat-group-label">累计</span>
-            <span class="stat-item">请求 <strong>{{ fmtCount(currentSlotStats.totalRequests) }}</strong></span>
-            <span class="stat-item">失败 <strong :class="{'has-failures': currentSlotStats.totalFailures > 0}">{{ fmtCount(currentSlotStats.totalFailures) }}</strong></span>
-            <span class="stat-item">成功率 <strong>{{ fmtRate(currentSlotStats.totalRequests, currentSlotStats.totalSuccessRate) }}</strong></span>
-          </div>
-        </div>
-        <div class="stats-actions">
-          <button type="button" class="btn btn-secondary btn-sm"
-                  :disabled="clearingStats || currentSlotStats.totalRequests === 0"
-                  @click="emit('clearStats', activeSlot)">
-            {{ models.length > 1 ? '清空当前统计' : '清空统计' }}
-          </button>
-          <button v-if="hasAnyRoleStats && models.length > 1" type="button" class="btn btn-secondary btn-sm"
-                  :disabled="clearingStats"
-                  @click="emit('clearStats', null)">
-            清空全部统计
-          </button>
-        </div>
-      </div>
-    </section>
   </form>
 </template>
 
 <style scoped>
-.model-config { display: grid; gap: 16px; max-width: 1120px; margin-bottom: 24px; }
+.model-config { display: grid; gap: 16px; max-width: 960px; margin-bottom: 24px; }
 .config-section { min-width: 0; padding: 20px 24px; background: var(--card-bg); border-radius: var(--radius-md); }
 .section-title { margin: 0 0 12px; font-size: 16px; font-weight: 600; color: var(--text-secondary); }
 .section-header { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.section-header-split { justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
+.section-heading-group { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
 .section-header .section-title { margin: 0; }
 .slot-context-tag {
   display: inline-flex;
   align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 240px;
   padding: 2px 8px;
   border-radius: var(--radius-xs);
   background: var(--primary-softer);
-  color: var(--primary);
   font-size: 12px;
-  font-weight: 500;
+}
+
+.slot-context-model {
+  min-width: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 400;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.slot-chain-section,
-.stats-section {
+.slot-chain-section {
   padding: 14px 24px;
 }
 
@@ -805,8 +763,21 @@ defineExpose({dirty, saving, models, activeSlot, activeConfig, activePreset, rou
   outline-offset: 2px;
 }
 
-.slot-pill-order {
+.slot-order-label {
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-light);
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.slot-pill.active .slot-order-label,
+.slot-order-label.is-active {
+  color: var(--primary);
+  font-weight: 700;
 }
 
 .slot-pill-preset {
@@ -830,6 +801,7 @@ defineExpose({dirty, saving, models, activeSlot, activeConfig, activePreset, rou
 .preset-inline-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -844,6 +816,10 @@ defineExpose({dirty, saving, models, activeSlot, activeConfig, activePreset, rou
   padding: 12px 14px;
   border-radius: var(--radius-sm);
   background: var(--bg-secondary);
+}
+
+.preset-summary:last-child {
+  margin-bottom: 0;
 }
 
 .preset-summary-main {
@@ -898,11 +874,13 @@ defineExpose({dirty, saving, models, activeSlot, activeConfig, activePreset, rou
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 12px;
-  color: var(--text-secondary);
+  font-weight: 400;
+  color: var(--text-primary);
 }
 
 .slot-pill.active .slot-pill-model {
-  color: inherit;
+  color: var(--text-primary);
+  font-weight: 500;
 }
 
 .slot-add-btn {
@@ -930,73 +908,12 @@ defineExpose({dirty, saving, models, activeSlot, activeConfig, activePreset, rou
   cursor: not-allowed;
 }
 
-.slot-action-buttons,
-.stats-actions {
+.slot-action-buttons {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
   flex-shrink: 0;
-}
-
-.stats-row {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px 20px;
-}
-
-.stats-row :deep(.help-details) {
-  top: auto;
-  bottom: calc(100% + 6px);
-}
-
-.stats-heading {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.stats-title {
-  margin: 0;
-  font-size: 14px;
-}
-
-.stats-inline {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 24px;
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.stat-group {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 14px;
-  font-size: 13px;
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-}
-
-.stat-group-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
-.stat-item strong {
-  color: var(--text-primary);
-  font-weight: 600;
-}
-
-.stat-item strong.has-failures {
-  color: var(--danger);
 }
 
 .config-section .form-group {

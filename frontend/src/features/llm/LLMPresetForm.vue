@@ -310,10 +310,6 @@ defineExpose({
 
 <template>
   <form class="preset-config" :class="{'from-slot': fromSlot}" novalidate @submit.prevent="save">
-    <p v-if="!fromSlot" class="form-hint preset-intro">
-      将常用的接口连接与模型名称保存为预设，即可在各功能中一键选用和快速切换。修改预设并保存后，所有关联该预设的模型将同步更新。
-    </p>
-
     <section v-if="draft.length === 0" class="config-section empty-presets">
       <div class="empty-presets-body">
         <h2 class="section-title empty-presets-title">尚未创建模型预设</h2>
@@ -429,12 +425,12 @@ defineExpose({
         </div>
 
         <div class="form-group checkbox-field">
-          <div class="checkbox-description">
+          <div class="field-label">
             <label :for="fieldId('proxyEnabled')" class="form-label">启用出站代理</label>
-            <p :id="fieldId('proxyEnabled') + '-hint'" class="setting-summary">关闭时直连，已填写的地址会保留。</p>
+            <FieldHelp :id="fieldId('proxyEnabled-details')" label="启用出站代理">关闭时直连，已填写的地址会保留。</FieldHelp>
           </div>
           <input :id="fieldId('proxyEnabled')" v-model="activePreset.proxyEnabled" type="checkbox"
-                 :disabled="saving" :aria-describedby="fieldId('proxyEnabled') + '-hint'">
+                 :disabled="saving" :aria-describedby="fieldId('proxyEnabled-details')">
         </div>
 
         <div v-if="activePreset.proxyEnabled" class="form-group">
@@ -460,13 +456,12 @@ defineExpose({
 </template>
 
 <style scoped>
-.preset-config { display: grid; gap: 16px; max-width: 1120px; margin-bottom: 24px; }
+.preset-config { display: grid; gap: 16px; max-width: 960px; margin-bottom: 24px; }
 .preset-config.from-slot { min-height: 0; margin: 0; grid-template-rows: minmax(0, 1fr) auto; gap: 0; }
 .from-slot .config-section { overflow-y: auto; }
 .from-slot .save-actions { padding: 14px 20px; border-top: 1px solid var(--control-border); justify-content: flex-end; }
 .from-slot .use-preset { margin-right: auto; font-size: 14px; }
 .from-slot .submit-error { margin: 0 20px 14px; }
-.preset-intro { margin: 0; }
 .config-section { min-width: 0; padding: 20px 24px; background: var(--card-bg); border-radius: var(--radius-md); }
 .preset-bar-section { padding: 14px 24px; }
 .section-header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
@@ -654,7 +649,6 @@ defineExpose({
 }
 .form-group :deep(.form-error) { grid-column: 2 / -1; margin: 0; }
 .config-section .checkbox-field { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-.checkbox-description { min-width: 0; }
 .checkbox-field .form-label { cursor: pointer; }
 .checkbox-field > input { flex-shrink: 0; }
 .setting-summary, .save-hint { margin: 0; font-size: 12px; color: var(--text-secondary); }
