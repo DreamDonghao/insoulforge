@@ -434,6 +434,13 @@ test('log filter changes supersede pending loads and pagination, and ignore stal
   assert.deepEqual(state.entries.map(entry => entry.id), [3])
 })
 
+function compileView(filename) {
+  const {descriptor} = parse(readFileSync(resolve(root, 'src', filename), 'utf8'))
+  const template = compileTemplate({source: descriptor.template.content, filename, id: filename, compilerOptions: {mode: 'function'}})
+  assert.deepEqual(template.errors, [])
+  return new Function('Vue', template.code)(vue)
+}
+
 test('request records render as focusable native buttons with selected state and working activation', async () => {
   window.setInterval = () => 1
   window.clearInterval = () => {}
@@ -445,10 +452,7 @@ test('request records render as focusable native buttons with selected state and
   assert.equal(state.formatDuration(1253), '1.25 s')
   await flush()
   state.entries = [{id: 1, timestamp: 'now', status: 200, tag: 'test', method: 'POST', url: 'https://example.com', requestBody: '{}', responseBody: '{}'}]
-  const {descriptor} = parse(readFileSync(resolve(root, 'src/features/diagnostics/RequestDebug.vue'), 'utf8'))
-  const template = compileTemplate({source: descriptor.template.content, filename: 'RequestDebug.vue', id: 'request-buttons', compilerOptions: {mode: 'function'}})
-  assert.deepEqual(template.errors, [])
-  const render = new Function('Vue', template.code)(vue)
+  const render = compileView('features/diagnostics/RequestDebug.vue')
   function findButton(node) {
     if (node?.props?.class?.includes('trace-item')) return node
     if (Array.isArray(node?.children)) {
@@ -460,7 +464,10 @@ test('request records render as focusable native buttons with selected state and
   }
   let tree
   const app = renderer.createApp({
-    components: {RequestError: {render: () => null}},
+    components: {
+      RequestError: {render: () => null},
+      SlidingTabs: {render: () => null}
+    },
     render() { tree = render(state, []); return vue.h('div') }
   })
   app.mount({})
@@ -475,6 +482,96 @@ test('request records render as focusable native buttons with selected state and
   await vue.nextTick()
   button = findButton(tree)
   assert.equal(button.props['aria-pressed'], true)
+})
+
+test('request debug body tabs switch directly to response, keep selection across traces, and reset scroll only on change', async () => {
+  window.setInterval = () => 1
+  window.clearInterval = () => {}
+  const first = {id: 1, timestamp: '10:00:00', status: 200, tag: 'llm', method: 'POST', url: 'https://example.com/1', requestBody: '{"a":1}', responseBody: '{"ok":true}'}
+  const second = {id: 2, timestamp: '10:00:01', status: 200, tag: 'llm', method: 'POST', url: 'https://example.com/2', requestBody: '', responseBody: '{"ok":2}'}
+  globalThis.fetch = async () => response({entries: [first, second], total: 2})
+  const state = mount('diagnostics/RequestDebug')
+  await flush()
+  state.selected = first
+  const render = compileView('features/diagnostics/RequestDebug.vue')
+  const renderTabs = compileView('components/SlidingTabs.vue')
+  const tabs = load(resolve(root, 'src/components/SlidingTabs.vue')).default
+  const SlidingTabs = {
+    ...tabs,
+    setup(props, context) {
+      const bindings = tabs.setup(props, context)
+      return () => renderTabs({...props, ...vue.proxyRefs(bindings), $slots: context.slots}, [])
+    }
+  }
+  let body
+  const view = vue.createRenderer({
+    createElement(tag) {
+      const el = {scrollTop: 0, scrollLeft: 0, querySelector: () => null, addEventListener() {}}
+      if (tag === 'pre') body = el
+      return el
+    },
+    createText: () => ({}), createComment: () => ({}),
+    insert(el, parent, anchor) {
+      el.parent = parent
+      const children = parent.children ??= []
+      children.splice(anchor ? children.indexOf(anchor) : children.length, 0, el)
+    },
+    remove(el) { el.parent.children.splice(el.parent.children.indexOf(el), 1) },
+    setText() {}, setElementText() {}, patchProp() {},
+    parentNode: el => el.parent,
+    nextSibling: el => el.parent.children[el.parent.children.indexOf(el) + 1] ?? null
+  })
+  const app = view.createApp({
+    components: {SlidingTabs, RequestError: {render: () => null}},
+    render() { return render(state, []) }
+  })
+  app.mount({})
+  apps.push(app)
+  assert.equal(state.activeBodyTab, 'request')
+  assert.deepEqual(state.bodyTabs, [
+    {key: 'request', label: '请求体（7 字符）'},
+    {key: 'response', label: '响应体（11 字符）'}
+  ])
+  assert.equal(state.activeBodyLabel, '请求体')
+  assert.match(state.activeBodyText, /"a": 1/)
+  assert.equal(body.scrollTop, 0)
+  assert.equal(body.scrollLeft, 0)
+
+  body.scrollTop = 240
+  state.activeBodyTab = 'response'
+  await vue.nextTick()
+  assert.equal(state.activeBodyLabel, '响应体')
+  assert.match(state.activeBodyText, /"ok": true/)
+  assert.equal(body.scrollTop, 0)
+
+  // 后台刷新保留同一条记录的选中标签与滚动位置。
+  body.scrollTop = 180
+  const responseBody = body
+  await state.load()
+  await vue.nextTick()
+  assert.equal(state.activeBodyTab, 'response')
+  assert.equal(body, responseBody)
+  assert.equal(body.scrollTop, 180)
+
+  // 切换其他记录时保持当前选中的响应体标签并回到正文顶部。
+  state.selected = second
+  await vue.nextTick()
+  assert.equal(state.activeBodyTab, 'response')
+  assert.match(state.activeBodyText, /"ok": 2/)
+  assert.equal(body.scrollTop, 0)
+
+  // 从响应体切回请求体后再换记录，正文仍应回到起点。
+  state.activeBodyTab = 'request'
+  await vue.nextTick()
+  assert.equal(state.activeBodyText, '')
+  state.selected = first
+  await vue.nextTick()
+  body.scrollTop = 120
+  body.scrollLeft = 30
+  state.selected = {...second, requestBody: first.requestBody}
+  await vue.nextTick()
+  assert.equal(body.scrollTop, 0)
+  assert.equal(body.scrollLeft, 0)
 })
 
 test('clearing a session never clears another session and blocks duplicate requests', async () => {

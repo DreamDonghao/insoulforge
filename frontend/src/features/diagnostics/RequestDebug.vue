@@ -5,9 +5,12 @@
  */
 import {computed, inject, onMounted, onUnmounted, ref, shallowRef} from 'vue'
 import RequestError from '../../components/RequestError.vue'
+import SlidingTabs from '../../components/SlidingTabs.vue'
 import {requestJson, requestError} from '../../utils/api'
 import type {HttpTraceEntry, HttpTraceListResult} from '../../vite-env.d'
 import {sessionIdLabel} from '../../utils/session'
+
+type BodyTab = 'request' | 'response'
 
 const showToast = inject<(msg: string, isError?: boolean) => void>('showToast')
 
@@ -20,6 +23,7 @@ const keyword = ref('')
 const autoRefresh = ref(true)
 const expandNestedJson = ref(true)
 const selected = shallowRef<HttpTraceEntry | null>(null)
+const activeBodyTab = ref<BodyTab>('request')
 const clearing = ref(false)
 let disposed = false
 let controller: AbortController | undefined
@@ -85,6 +89,14 @@ const sizeOf = (text: string | null | undefined): number => text?.length ?? 0
 // 仅在报文或展开选项变化时格式化，刷新列表与复制操作共用结果。
 const requestText = computed(() => pretty(selected.value?.requestBody))
 const responseText = computed(() => pretty(selected.value?.responseBody))
+
+const bodyTabs = computed(() => [
+  {key: 'request', label: `请求体（${sizeOf(selected.value?.requestBody)} 字符）`},
+  {key: 'response', label: `响应体（${sizeOf(selected.value?.responseBody)} 字符）`},
+] as const)
+
+const activeBodyLabel = computed(() => activeBodyTab.value === 'request' ? '请求体' : '响应体')
+const activeBodyText = computed(() => activeBodyTab.value === 'request' ? requestText.value : responseText.value)
 
 const statusClass = (status: number): string =>
     status === 0 ? 'st-none' : status < 400 ? 'st-ok' : 'st-err'
@@ -271,24 +283,28 @@ onUnmounted(() => { disposed = true; ++loadVersion; controller?.abort(); window.
             <button class="btn btn-secondary btn-sm download-button" type="button"
                     @click="downloadTrace(selected.id)">下载原始记录</button>
           </div>
-          <section class="body-section">
-            <div class="body-header">
-              <span>请求体（{{ sizeOf(selected.requestBody) }} 字符）</span>
-              <button class="btn btn-secondary btn-sm" type="button"
-                      @click="copyText(requestText, '请求体')">复制
+          <SlidingTabs
+              v-model="activeBodyTab"
+              :items="bodyTabs"
+              :item-min-width="120"
+              label="报文内容"
+              id-prefix="request-debug-body"
+              class="detail-tabs"
+          >
+            <template #aside>
+              <button
+                  :disabled="!activeBodyText"
+                  class="btn btn-secondary btn-sm copy-body-button"
+                  type="button"
+                  @click="copyText(activeBodyText, activeBodyLabel)"
+              >
+                复制{{ activeBodyLabel }}
               </button>
-            </div>
-            <pre class="body-content">{{ requestText || '(无)' }}</pre>
-          </section>
-          <section class="body-section">
-            <div class="body-header">
-              <span>响应体（{{ sizeOf(selected.responseBody) }} 字符）</span>
-              <button class="btn btn-secondary btn-sm" type="button"
-                      @click="copyText(responseText, '响应体')">复制
-              </button>
-            </div>
-            <pre class="body-content">{{ responseText || '(无)' }}</pre>
-          </section>
+            </template>
+            <template #panel>
+              <pre :key="selected.id" class="body-content">{{ activeBodyText || '(无)' }}</pre>
+            </template>
+          </SlidingTabs>
         </template>
         <div v-else class="empty">点击左侧请求查看完整内容</div>
       </div>
@@ -491,6 +507,7 @@ onUnmounted(() => { disposed = true; ++loadVersion; controller?.abort(); window.
 }
 
 .detail-meta {
+  flex-shrink: 0;
   flex-wrap: wrap;
   overflow-wrap: anywhere;
   font-size: 13px;
@@ -501,24 +518,59 @@ onUnmounted(() => { disposed = true; ++loadVersion; controller?.abort(); window.
   border-radius: var(--radius-sm);
 }
 
-.body-section {
-  margin-top: 14px;
+.detail-tabs {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  margin-top: 12px;
 }
 
-.body-header {
+.detail-tabs :deep(.sliding-tabs-rail) {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  margin-bottom: 6px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-secondary);
+  flex-wrap: wrap;
+  gap: 10px;
+  flex-shrink: 0;
+  margin-bottom: 12px;
+}
+
+.detail-tabs :deep(.sliding-tabs-scroll) {
+  flex: 1 1 240px;
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+.detail-tabs :deep(.tab) {
+  min-height: 36px;
+  padding: 7px 12px;
+}
+
+.detail-tabs :deep(.sliding-tabs-panel:not([hidden])) {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.detail-tabs :deep(.sliding-tabs-panel:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+.copy-body-button {
+  margin-left: auto;
+  flex-shrink: 0;
 }
 
 .body-content {
+  flex: 1;
+  min-height: 160px;
   margin: 0;
   padding: 12px;
   overflow: auto;
+  overscroll-behavior: contain;
   background: var(--code-bg);
   color: var(--code-text);
   border-radius: var(--radius-sm);
