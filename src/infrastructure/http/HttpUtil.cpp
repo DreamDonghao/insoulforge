@@ -207,7 +207,8 @@ namespace insoulforge::HttpUtil {
         auto result = co_await sendWithTrace(std::string(tag), std::move(baseUrl), std::move(path), method,
           std::move(body), std::move(bearerToken), timeout, sessionId, traceResponse, std::move(proxyUrl));
         const auto error = result.response ? std::string{} : result.trace.responseBody;
-        HttpTrace::instance().append(std::move(result.trace));
+        auto &entry = result.trace;
+        HttpTrace::instance().complete(std::move(entry));
         if (!result.response) {
             co_return std::unexpected(error);
         }
@@ -255,7 +256,8 @@ namespace insoulforge::HttpUtil {
             req->addHeader("Authorization", "Bearer " + bearerToken);
         }
         drogon::HttpResponsePtr resp;
-        const auto started = std::chrono::steady_clock::now();
+        const auto [id, started] = HttpTrace::instance().begin(trace);
+        trace.id = id;
         const auto requestDuration = [&] {
             const auto elapsed = std::chrono::steady_clock::now() - started;
             return std::chrono::duration_cast<std::chrono::milliseconds>(elapsed);

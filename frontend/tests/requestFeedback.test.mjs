@@ -40,13 +40,13 @@ afterEach(() => {
     else globalThis[key] = value
   }
 })
-function mount(page, props = {}) {
+function mount(page, props = {}, socket = null, connected = vue.ref(false)) {
   const app = renderer.createApp(load(resolve(root, `src/features/${page}.vue`)).default, props)
   app.provide('leaveGuards', guards)
   app.provide('showToast', (...args) => toasts.push(args))
   app.provide('qqConfig', {})
-  app.provide('wsConnected', vue.ref(false))
-  app.provide('ws', {get: () => null})
+  app.provide('wsConnected', connected)
+  app.provide('ws', {get: () => socket})
   app.mount({})
   apps.push(app)
   return app._instance.setupState
@@ -440,6 +440,103 @@ function compileView(filename) {
   assert.deepEqual(template.errors, [])
   return new Function('Vue', template.code)(vue)
 }
+
+function mockTraceTimers(t) {
+  t.mock.timers.enable({apis: ['setTimeout']})
+  Object.assign(window, {setTimeout, clearTimeout, setInterval, clearInterval})
+}
+
+test('request debug retries failed completion updates without another notification and stops on success', async t => {
+  mockTraceTimers(t)
+  let loads = 0
+  globalThis.fetch = async () => {
+    loads++
+    if (loads === 2 || loads === 3) return {...response({}), ok: false, status: 502}
+    return response({entries: [{id: 1, pending: loads === 1, status: loads === 1 ? 0 : 200}], total: 1})
+  }
+  const state = mount('diagnostics/RequestDebug')
+  await flush()
+  state.selected = state.entries[0]
+  state.handleMessage({data: JSON.stringify({type: 'http_traces_changed'})})
+  t.mock.timers.tick(300)
+  await flush()
+  assert.match(state.loadError, /502/)
+  assert.equal(state.selected.pending, true)
+  t.mock.timers.tick(999)
+  assert.equal(loads, 2)
+  t.mock.timers.tick(1)
+  await flush()
+  t.mock.timers.tick(1999)
+  assert.equal(loads, 3)
+  t.mock.timers.tick(1)
+  await flush()
+  assert.equal(state.selected.status, 200)
+  assert.equal(state.loadError, '')
+  t.mock.timers.tick(20000)
+  assert.equal(loads, 4)
+})
+
+test('request debug cancels a failed refresh retry when auto refresh is disabled', async t => {
+  mockTraceTimers(t)
+  let loads = 0
+  globalThis.fetch = async () => { loads++; throw new TypeError('offline') }
+  const state = mount('diagnostics/RequestDebug')
+  await flush()
+  state.autoRefresh = false
+  t.mock.timers.tick(10000)
+  assert.equal(loads, 1)
+})
+
+test('request debug resyncs the selected elapsed time immediately after reconnect', async t => {
+  mockTraceTimers(t)
+  const connected = vue.ref(true)
+  const socket = Object.assign(new EventTarget(), {readyState: 1})
+  let elapsedMs = 100
+  globalThis.fetch = async () => response({entries: [{id: 1, pending: true, elapsedMs}], total: 1})
+  const state = mount('diagnostics/RequestDebug', {}, socket, connected)
+  await flush()
+  state.selected = state.entries[0]
+  connected.value = false
+  await flush()
+  elapsedMs = 2400
+  connected.value = true
+  await flush()
+  assert.equal(state.selected.elapsedMs, 2400)
+  assert.equal(state.elapsed(state.selected), 2400)
+})
+
+test('request debug coalesces WebSocket changes during refresh and updates the selected request', async t => {
+  mockTraceTimers(t)
+  const pending = {id: 3, pending: true, elapsedMs: 1250, status: 0, requestBody: 'sent'}
+  const done = {...pending, pending: false, status: 200, responseBody: 'received'}
+  const change = {data: JSON.stringify({type: 'http_traces_changed'})}
+  let loads = 0
+  globalThis.fetch = async () => response({entries: [++loads < 3 ? pending : done], total: 1})
+  const state = mount('diagnostics/RequestDebug')
+  await flush()
+  state.selected = state.entries[0]
+  assert.equal(state.statusText(state.selected), '进行中')
+  assert.equal(state.elapsed(state.selected), 1250)
+  state.sinceRefresh = 300
+  assert.equal(state.elapsed(state.selected), 1550)
+  for (let i = 0; i < 20; ++i) state.handleMessage(change)
+  assert.equal(loads, 1)
+  t.mock.timers.tick(300)
+  assert.equal(loads, 2)
+  state.handleMessage(change)
+  state.handleMessage(change)
+  await flush()
+  assert.equal(loads, 2)
+  t.mock.timers.tick(300)
+  await flush()
+  assert.equal(loads, 3)
+  assert.equal(state.entries.length, 1)
+  assert.equal(state.statusText(state.selected), '200')
+  assert.equal(state.selected.responseBody, 'received')
+  state.autoRefresh = false
+  state.handleMessage(change)
+  assert.equal(loads, 3)
+})
 
 test('request records render as focusable native buttons with selected state and working activation', async () => {
   window.setInterval = () => 1

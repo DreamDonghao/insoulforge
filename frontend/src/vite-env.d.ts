@@ -218,6 +218,8 @@ export interface LogQueryResult {
 }
 
 export interface HttpTraceEntry {
+    pending: boolean
+    elapsedMs?: number
     id: number
     timestamp: string
     tag: string

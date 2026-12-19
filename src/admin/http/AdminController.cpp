@@ -64,6 +64,11 @@ namespace {
         item["tag"] = std::move(entry.tag);
         item["method"] = std::move(entry.method);
         item["url"] = std::move(entry.url);
+        item["pending"] = entry.pending;
+        if (entry.pending) {
+            const auto elapsed = std::chrono::steady_clock::now() - entry.startedAt;
+            item["elapsedMs"] = std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
+        }
         item["status"] = entry.status;
         item["durationMs"] = entry.duration ? json(entry.duration->count()) : json(nullptr);
         item["sessionId"] = entry.sessionId ? json(entry.sessionId->toString()) : json(nullptr);

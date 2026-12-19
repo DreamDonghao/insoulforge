@@ -41,14 +41,17 @@ namespace {
         try {
             auto options = ClientOptions{.endpoint = endpoint, .headers = {{"X-API-Key", "fixture-key"}}};
             auto exchanges = std::vector<insoulforge::HttpTraceEntry>{};
-            options.onHttpTrace = [&](drogon::HttpMethod method, std::string_view request, i32 status,
-                                    std::string_view response, std::chrono::milliseconds duration) {
-                exchanges.push_back({.method = method == drogon::Delete ? "DELETE" : "POST",
-                  .requestBody = std::string{request},
-                  .status = status,
-                  .responseBody = std::string{response},
-                  .duration = duration});
-                throw std::runtime_error("trace observer failure");
+            options.onHttpTrace = [&](drogon::HttpMethod method, std::string_view request) {
+                return [&, method, request = std::string(request), started = std::chrono::steady_clock::now()](
+                         i32 status, std::string_view response, std::chrono::steady_clock::time_point ended) {
+                    const auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(ended - started);
+                    exchanges.push_back({.method = method == drogon::Delete ? "DELETE" : "POST",
+                      .requestBody = std::string{request},
+                      .status = status,
+                      .responseBody = std::string{response},
+                      .duration = duration});
+                    throw std::runtime_error("trace observer failure");
+                };
             };
             require(validateOptions(options).has_value(), "Custom API key header rejected");
             for (const auto &headers:
@@ -110,6 +113,24 @@ namespace {
             auto &registry = insoulforge::ToolRegistry::instance();
             auto &mcp = insoulforge::McpTools::instance();
             auto &traces = insoulforge::HttpTrace::instance();
+            traces.clear();
+            const auto [first, firstStart] = traces.begin({.requestBody = "first"});
+            const auto [second, secondStart] = traces.begin({.requestBody = "second"});
+            require(traces.find(first)->pending && traces.find(first)->startedAt == firstStart,
+              "Request missing before response");
+            traces.finish(second, 200, "ok", std::chrono::milliseconds{5});
+            require(traces.size() == 2 && !traces.find(second)->pending && traces.find(second)->responseBody == "ok" &&
+                      traces.find(first)->pending,
+              "Concurrent response updated wrong request");
+            traces.clear();
+            traces.finish(first, 0, "timeout", std::chrono::milliseconds{10});
+            require(traces.size() == 0, "Late response restored cleared request");
+            const auto evicted = traces.begin({.method = "POST"}).first;
+            for (auto i = 0; i < 50; ++i) {
+                traces.append({.method = "WS"});
+            }
+            traces.finish(evicted, 200, "late", std::chrono::milliseconds{1});
+            require(!traces.find(evicted) && traces.size() == 50, "Late response restored evicted request");
             traces.clear();
             require(
               !mcp.initialize(drogonmcp::Json{{"servers", "invalid"}}, registry), "Invalid MCP configuration accepted");
@@ -323,6 +344,12 @@ namespace {
             auto controller = insoulforge::AdminController{};
             auto response = drogon::HttpResponsePtr{};
             const auto callback = [&response](const drogon::HttpResponsePtr &value) { response = value; };
+            const auto [running, runningStart] = traces.begin({.method = "POST"});
+            co_await controller.getHttpTraces(drogon::HttpRequest::newHttpRequest(), callback);
+            const auto pending = drogonmcp::Json::parse(response->body()).at("entries").at(0);
+            require(pending.at("pending") == true && pending.at("elapsedMs") >= 0 && pending.at("durationMs").is_null(),
+              "Pending request must expose elapsed time without a final duration");
+            traces.finish(running, 200, "ok", std::chrono::milliseconds{1});
             traces.append({.tag = "fixture",
               .method = "POST",
               .url = endpoint,

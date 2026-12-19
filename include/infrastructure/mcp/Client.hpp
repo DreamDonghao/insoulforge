@@ -23,10 +23,10 @@ namespace drogonmcp {
         size_t maxResponseBytes = 8 * 1024 * 1024;
         size_t maxToolCount = 10000;
         size_t maxPages = 100;
-        /// 同步观察 HTTP 请求结果；字符串视图仅在回调期间有效，不包含认证请求头。
+        /// 发送前返回本次请求的结果回调；字符串视图仅在回调期间有效，不包含认证请求头。
         /// status 为 0 表示未收到响应，回调异常不会改变请求结果。
-        std::function<void(drogon::HttpMethod, std::string_view, i32, std::string_view, std::chrono::milliseconds)>
-          onHttpTrace;
+        using TraceResult = std::function<void(i32, std::string_view, std::chrono::steady_clock::time_point)>;
+        std::function<TraceResult(drogon::HttpMethod, std::string_view)> onHttpTrace;
     };
 
     /// @brief 在保存配置前校验地址、认证和请求限制，不连接网络。

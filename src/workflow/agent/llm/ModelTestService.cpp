@@ -57,16 +57,18 @@ namespace insoulforge::ModelTestService {
 
         auto sendAudio(const LLMApiConfig api, std::optional<std::string> proxyUrl)
           -> drogon::Task<HttpUtil::TracedResponse> {
-            const auto started = std::chrono::steady_clock::now();
-            auto resp = co_await HttpUtil::uploadWav(
-              api.baseUrl, api.path, buildSilentTestWav(), api.apiKey, api.timeoutSeconds, proxyUrl);
             HttpTraceEntry trace;
             trace.tag = "ModelTest:asr";
             trace.method = "POST";
             trace.url = HttpUtil::traceUrl(api.baseUrl, api.path, api.apiKey, proxyUrl);
+            trace.requestBody = "[WAV 测试音频：16kHz 单声道 0.2s 静音]";
+            auto wav = buildSilentTestWav();
+            const auto [id, started] = HttpTrace::instance().begin(trace);
+            trace.id = id;
+            auto resp = co_await HttpUtil::uploadWav(
+              api.baseUrl, api.path, std::move(wav), api.apiKey, api.timeoutSeconds, proxyUrl);
             trace.duration =
               std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
-            trace.requestBody = "[WAV 测试音频：16kHz 单声道 0.2s 静音]";
             trace.status = resp ? static_cast<i32>(resp->getStatusCode()) : 0;
             trace.responseBody = resp ? HttpUtil::redactCredentials(std::string(resp->body()), api.apiKey, proxyUrl)
                                       : "语音识别接口未返回 HTTP 响应";
@@ -187,7 +189,7 @@ namespace insoulforge::ModelTestService {
           .durationMs = duration,
           .requestBody = entry.requestBody,
           .responseBody = entry.responseBody};
-        HttpTrace::instance().append(std::move(entry));
+        HttpTrace::instance().complete(std::move(entry));
         if (!result.response) {
             co_return std::unexpected(
               ModelTestError{.message = trace.responseBody, .durationMs = duration, .trace = std::move(trace)});

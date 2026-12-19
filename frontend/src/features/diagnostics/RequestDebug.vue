@@ -3,7 +3,8 @@
  * @file RequestDebug.vue
  * @brief 请求调试 - 查看最近 HTTP 请求与响应（图片数据会被省略）
  */
-import {computed, inject, onMounted, onUnmounted, ref, shallowRef} from 'vue'
+import {computed, inject, onMounted, onUnmounted, ref, shallowRef, watch} from 'vue'
+import {useAdminWebSocket} from '../../composables/useAdminWebSocket'
 import RequestError from '../../components/RequestError.vue'
 import SlidingTabs from '../../components/SlidingTabs.vue'
 import {requestJson, requestError} from '../../utils/api'
@@ -28,7 +29,13 @@ const clearing = ref(false)
 let disposed = false
 let controller: AbortController | undefined
 let loadVersion = 0
-let timer: number | undefined
+let refreshQueued = false
+let refreshTimer: number | undefined
+let lastLoadStart = -Infinity
+const refreshInterval = 300
+const initialRetryDelay = 1000
+let retryDelay = initialRetryDelay
+const connected = ref(false)
 
 const sessionLabel = (sessionId: string | null | undefined): string => sessionId ? sessionIdLabel(sessionId) : '系统请求'
 
@@ -104,8 +111,21 @@ const statusClass = (status: number): string =>
 const formatDuration = (ms: number): string =>
     ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(2)} s`
 
-const statusText = (status: number): string =>
-    status === 0 ? '无响应' : String(status)
+const sinceRefresh = ref(0)
+let snapshotTime = 0
+const elapsed = (entry: HttpTraceEntry): number => (entry.elapsedMs ?? 0) + sinceRefresh.value
+
+watch(() => connected.value && autoRefresh.value && !loadError.value && entries.value.some(entry => entry.pending),
+    (running, _, onCleanup) => {
+      if (!running) return
+      const timer = window.setInterval(() => {
+        sinceRefresh.value = Math.floor(performance.now() - snapshotTime)
+      }, 100)
+      onCleanup(() => window.clearInterval(timer))
+    })
+
+const statusText = ({pending, status}: HttpTraceEntry): string =>
+    pending ? '进行中' : status === 0 ? '无响应' : String(status)
 
 const shortUrl = (url: string): string => url.replace(/^(?:https?|wss?):\/\//, '')
 
@@ -157,8 +177,22 @@ const downloadTrace = async (id: number): Promise<void> => {
   }
 }
 
+const cancelRefresh = (): void => {
+  if (refreshTimer !== undefined) window.clearTimeout(refreshTimer)
+  refreshTimer = undefined
+  refreshQueued = false
+}
+
+const scheduleRefresh = (delay: number): void => {
+  if (!autoRefresh.value || disposed || refreshTimer !== undefined) return
+  if (delay <= 0) void load()
+  else refreshTimer = window.setTimeout(() => void load(), delay)
+}
+
 const load = async (): Promise<void> => {
   if (loading.value || clearing.value || disposed) return
+  cancelRefresh()
+  lastLoadStart = performance.now()
   const version = ++loadVersion
   controller = new AbortController()
   const signal = controller.signal
@@ -167,6 +201,8 @@ const load = async (): Promise<void> => {
     const data = await requestJson<HttpTraceListResult>('/admin/api/http-traces?limit=100', {signal})
     if (disposed || version !== loadVersion) return
     if (!Array.isArray(data.entries)) throw new Error('请求记录数据无效')
+    snapshotTime = performance.now()
+    sinceRefresh.value = 0
     const previous = new Map(entries.value.map(entry => [entry.id, entry]))
     entries.value = (data.entries || []).map(entry => {
       const old = previous.get(entry.id)
@@ -174,21 +210,32 @@ const load = async (): Promise<void> => {
           old[key as keyof HttpTraceEntry] === entry[key as keyof HttpTraceEntry]) ? old : entry
     })
     total.value = data.total || 0
+    retryDelay = initialRetryDelay
     loadError.value = ''
     loaded.value = true
     // 保持选中项跟随最新数据
     if (selected.value) {
-      selected.value = entries.value.find(e => e.id === selected.value!.id) ?? selected.value
+      selected.value = entries.value.find(e => e.id === selected.value!.id) ?? (selected.value.pending ? null : selected.value)
     }
   } catch (cause) {
-    if (!disposed && version === loadVersion) loadError.value = requestError(cause, '请求记录加载失败')
+    if (disposed || version !== loadVersion) return
+    loadError.value = requestError(cause, '请求记录加载失败')
+    scheduleRefresh(retryDelay)
+    retryDelay = Math.min(retryDelay * 2, 10000)
   } finally {
-    if (version === loadVersion) loading.value = false
+    if (version === loadVersion) {
+      loading.value = false
+      if (refreshQueued) {
+        refreshQueued = false
+        refresh()
+      }
+    }
   }
 }
 
 const clearAll = async (): Promise<void> => {
   if (clearing.value || !window.confirm('确定清空所有请求记录？')) return
+  cancelRefresh()
   clearing.value = true
   ++loadVersion
   controller?.abort()
@@ -204,20 +251,46 @@ const clearAll = async (): Promise<void> => {
     await load()
     showToast?.('已清空')
   } catch {
-    if (!disposed) showToast?.('清空失败', true)
+    if (disposed) return
+    showToast?.('清空失败', true)
+    scheduleRefresh(initialRetryDelay)
   } finally {
     clearing.value = false
   }
 }
 
-onMounted(() => {
-  void load()
-  timer = window.setInterval(() => {
-    if (autoRefresh.value) void load()
-  }, 5000)
-})
+const refresh = (immediate = false): void => {
+  if (!autoRefresh.value || disposed) return
+  // 合并加载期间的通知，避免错过请求结束事件。
+  if (loading.value) refreshQueued = true
+  else if (immediate) void load()
+  else scheduleRefresh(refreshInterval - (performance.now() - lastLoadStart))
+}
 
-onUnmounted(() => { disposed = true; ++loadVersion; controller?.abort(); window.clearInterval(timer) })
+const handleMessage = (event: MessageEvent): void => {
+  try {
+    if (JSON.parse(event.data)?.type === 'http_traces_changed') refresh()
+  } catch {
+    // 忽略非 JSON 消息。
+  }
+}
+
+useAdminWebSocket(handleMessage, {
+  onConnected() {
+    connected.value = true
+    refresh(true)
+  },
+  onDisconnected() {
+    connected.value = false
+    cancelRefresh()
+  }
+})
+watch(autoRefresh, enabled => {
+  if (enabled) refresh(true)
+  else cancelRefresh()
+}, {flush: 'sync'})
+onMounted(() => { if (!connected.value) void load() })
+onUnmounted(() => { disposed = true; cancelRefresh(); ++loadVersion; controller?.abort() })
 </script>
 
 <template>
@@ -225,7 +298,7 @@ onUnmounted(() => { disposed = true; ++loadVersion; controller?.abort(); window.
     <div class="page-header">
       <div class="page-title">请求调试</div>
       <div class="page-subtitle">
-        {{ entries.length }} / 共 {{ total }} 条 · 内存缓存，重启清空 · status 0 表示未收到响应
+        {{ entries.length }} / 共 {{ total }} 条 · 内存缓存，重启清空
       </div>
     </div>
 
@@ -233,7 +306,7 @@ onUnmounted(() => { disposed = true; ++loadVersion; controller?.abort(); window.
       <label for="request-filter" class="form-label">筛选请求记录</label>
       <input id="request-filter" v-model="keyword" class="form-input search" placeholder="筛选 URL / 标签 / 会话 ID">
       <label class="auto-refresh">
-        <input v-model="autoRefresh" type="checkbox"> 自动刷新(5s)
+        <input v-model="autoRefresh" type="checkbox"> 自动刷新{{ autoRefresh && !connected ? '（重连中）' : '' }}
       </label>
       <label class="auto-refresh">
         <input v-model="expandNestedJson" type="checkbox"> 展开嵌套 JSON
@@ -259,8 +332,9 @@ onUnmounted(() => { disposed = true; ++loadVersion; controller?.abort(); window.
           <span class="row1">
             <span class="tid">#{{ e.id }}</span>
             <span class="time">{{ e.timestamp }}</span>
-            <span v-if="e.durationMs != null" class="duration">{{ formatDuration(e.durationMs) }}</span>
-            <span :class="['chip', statusClass(e.status)]">{{ statusText(e.status) }}</span>
+            <span v-if="e.pending" class="duration">{{ formatDuration(elapsed(e)) }}</span>
+            <span v-else-if="e.durationMs != null" class="duration">{{ formatDuration(e.durationMs) }}</span>
+            <span :class="['chip', statusClass(e.status)]">{{ statusText(e) }}</span>
           </span>
           <span class="row2">
             <span class="tag">{{ e.tag }}</span>
@@ -276,8 +350,9 @@ onUnmounted(() => { disposed = true; ++loadVersion; controller?.abort(); window.
       <div class="card detail-card">
         <template v-if="selected">
           <div class="detail-meta">
-            <span :class="['chip', statusClass(selected.status)]">{{ statusText(selected.status) }}</span>
-            <span v-if="selected.durationMs != null">耗时 {{ selected.durationMs }} ms</span>
+            <span :class="['chip', statusClass(selected.status)]">{{ statusText(selected) }}</span>
+            <span v-if="selected.pending" class="duration">已用 {{ elapsed(selected) }} ms</span>
+            <span v-else-if="selected.durationMs != null">耗时 {{ selected.durationMs }} ms</span>
             <span>{{ selected.method }} {{ selected.url }}</span>
             <span>· {{ sessionLabel(selected.sessionId) }} · #{{ selected.id }} · {{ selected.timestamp }}</span>
             <button class="btn btn-secondary btn-sm download-button" type="button"
@@ -302,7 +377,7 @@ onUnmounted(() => { disposed = true; ++loadVersion; controller?.abort(); window.
               </button>
             </template>
             <template #panel>
-              <pre :key="selected.id" class="body-content">{{ activeBodyText || '(无)' }}</pre>
+              <pre :key="selected.id" class="body-content">{{ activeBodyTab === 'response' && selected.pending ? '等待响应…' : activeBodyText || '(无)' }}</pre>
             </template>
           </SlidingTabs>
         </template>

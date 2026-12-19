@@ -37,7 +37,7 @@ namespace insoulforge::HttpUtil {
         HttpTraceEntry trace;
     };
 
-    /// @brief 发送一次请求并返回调试快照；由调用方将快照写入 HttpTrace。
+    /// @brief 发送一次请求并返回调试快照；调用方须将结果快照交给 HttpTrace::complete。
     auto sendWithTrace(std::string tag, std::string baseUrl, std::string path, drogon::HttpMethod method, json body,
       std::string bearerToken, f64 timeout, std::optional<SessionId> sessionId, bool traceResponse,
       std::optional<std::string> proxyUrl) -> drogon::Task<TracedResponse>;

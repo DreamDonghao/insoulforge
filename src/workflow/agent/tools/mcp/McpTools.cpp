@@ -55,18 +55,17 @@ namespace insoulforge {
         void attachTrace(drogonmcp::ClientOptions &options, std::string serverName,
           std::optional<SessionId> sessionId = std::nullopt) {
             options.onHttpTrace = [url = options.endpoint, tag = "MCP:" + serverName, sessionId](
-                                    drogon::HttpMethod method, std::string_view request, i32 status,
-                                    std::string_view response, std::chrono::milliseconds duration) {
-                HttpTrace::instance().append(HttpTraceEntry{
-                  .tag = tag,
+                                    drogon::HttpMethod method, std::string_view request) {
+                const auto [id, started] = HttpTrace::instance().begin(HttpTraceEntry{.tag = tag,
                   .method = method == drogon::Delete ? "DELETE" : "POST",
                   .url = url,
                   .requestBody = traceBody(request),
-                  .status = status,
-                  .responseBody = traceBody(response),
-                  .sessionId = sessionId,
-                  .duration = duration,
-                });
+                  .sessionId = sessionId});
+                return
+                  [id, started](i32 status, std::string_view response, std::chrono::steady_clock::time_point ended) {
+                      const auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(ended - started);
+                      HttpTrace::instance().finish(id, status, traceBody(response), duration);
+                  };
             };
         }
 

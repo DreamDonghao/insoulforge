@@ -185,15 +185,20 @@ namespace drogonmcp {
         if (!m_protocolVersion.empty())
             request->addHeader("MCP-Protocol-Version", m_protocolVersion);
         request->setBody(std::move(body));
-        const auto started = std::chrono::steady_clock::now();
+        ClientOptions::TraceResult finish;
+        if (m_options.onHttpTrace) {
+            try {
+                finish = m_options.onHttpTrace(method, request->body());
+            } catch (...) {
+                // 忽略调试回调异常，继续发送请求。
+            }
+        }
         const auto traceHttp = [&](i32 status, std::string_view responseBody) noexcept {
-            if (!m_options.onHttpTrace) {
+            if (!finish) {
                 return;
             }
-            const auto elapsed = std::chrono::steady_clock::now() - started;
             try {
-                m_options.onHttpTrace(method, request->body(), status, responseBody,
-                  std::chrono::duration_cast<std::chrono::milliseconds>(elapsed));
+                finish(status, responseBody, std::chrono::steady_clock::now());
             } catch (...) {
                 // 调试记录失败不能改变远程调用结果，尤其不能导致有副作用的工具被重试。
             }
