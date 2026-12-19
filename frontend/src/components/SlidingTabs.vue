@@ -137,7 +137,7 @@ const activate = async (key: string): Promise<void> => {
   gap: 20px;
 }
 
-.is-vertical .sliding-tabs-rail {
+.sliding-tabs-root.is-vertical > .sliding-tabs-rail {
   position: sticky;
   top: calc(var(--app-header-height, 72px) + 24px);
   max-height: calc(100dvh - var(--app-header-height, 72px) - 48px);
@@ -146,7 +146,7 @@ const activate = async (key: string): Promise<void> => {
   gap: 12px;
 }
 
-.is-vertical .sliding-tabs-scroll {
+.sliding-tabs-root.is-vertical > .sliding-tabs-rail > .sliding-tabs-scroll {
   overflow: visible;
   margin-bottom: 0;
   padding: 6px;
@@ -154,14 +154,14 @@ const activate = async (key: string): Promise<void> => {
   border-radius: var(--radius-md);
 }
 
-.is-vertical .sliding-tabs {
+.sliding-tabs-root.is-vertical > .sliding-tabs-rail > .sliding-tabs-scroll > .sliding-tabs {
   display: grid;
   grid-auto-rows: 1fr;
   min-width: 0;
   background: transparent;
 }
 
-.is-vertical .tab {
+.sliding-tabs-root.is-vertical > .sliding-tabs-rail > .sliding-tabs-scroll > .sliding-tabs > .tab {
   display: flex;
   align-items: center;
   width: 100%;
@@ -171,11 +171,11 @@ const activate = async (key: string): Promise<void> => {
   font-size: 14px;
 }
 
-.is-vertical .tab:hover:not(.active) {
+.sliding-tabs-root.is-vertical > .sliding-tabs-rail > .sliding-tabs-scroll > .sliding-tabs > .tab:hover:not(.active) {
   background: var(--primary-softer);
 }
 
-.is-vertical .tab.divider-after::after {
+.sliding-tabs-root.is-vertical > .sliding-tabs-rail > .sliding-tabs-scroll > .sliding-tabs > .tab.divider-after::after {
   content: '';
   position: absolute;
   left: 12px;
@@ -185,11 +185,11 @@ const activate = async (key: string): Promise<void> => {
   pointer-events: none;
 }
 
-.is-vertical .tab.divider-after.active::after {
+.sliding-tabs-root.is-vertical > .sliding-tabs-rail > .sliding-tabs-scroll > .sliding-tabs > .tab.divider-after.active::after {
   opacity: 0;
 }
 
-.is-vertical .sliding-tab-indicator {
+.sliding-tabs-root.is-vertical > .sliding-tabs-rail > .sliding-tabs-scroll > .sliding-tabs > .sliding-tab-indicator {
   inset: 0 0 auto 0;
   width: 100%;
   height: calc(100% / var(--tab-count));

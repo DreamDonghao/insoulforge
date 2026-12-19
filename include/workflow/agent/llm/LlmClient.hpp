@@ -17,11 +17,7 @@
 #include <infrastructure/JsonUtil.hpp>
 #include <infrastructure/NumericTypes.hpp>
 #include <infrastructure/SessionId.hpp>
-
-namespace insoulforge {
-    struct LLMApiConfig;
-    struct LLMModelParams;
-} // namespace insoulforge
+#include <infrastructure/config/Config.hpp>
 
 /// @brief 发起模型请求并记录用量与稳定性统计
 namespace insoulforge::LlmClient {
@@ -108,4 +104,7 @@ namespace insoulforge::LlmClient {
     /// @return 向量；未配置或所有节点均请求失败时返回原因
     auto requestEmbedding(std::string text, std::optional<SessionId> sessionId = std::nullopt)
       -> drogon::Task<std::expected<std::vector<f32>, std::string>>;
+
+    /// @brief 从首个向量化结果提取非空且转换为 f32 后仍有限的向量。
+    [[nodiscard]] auto parseEmbedding(const json &response) -> std::optional<std::vector<f32>>;
 } // namespace insoulforge::LlmClient

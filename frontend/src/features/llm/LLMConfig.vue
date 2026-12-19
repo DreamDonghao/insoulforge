@@ -74,7 +74,7 @@ const pageSubtitle = computed<string>(() =>
 const presets = ref<LLMPreset[]>([])
 const presetSlot = ref<LLMConfig | null>(null)
 const presetDialog = ref<{dirty: boolean, saving: boolean} | null>(null)
-const modelForm = ref<{dirty: boolean, saving: boolean, slotSummary?: {index: number, count: number}} | null>(null)
+const modelForm = ref<{dirty: boolean, saving: boolean, testing?: boolean, slotSummary?: {index: number, count: number}} | null>(null)
 const presetUsage = computed(() => {
   const usage = new Map<string, string[]>()
   for (const [role, models] of Object.entries(llmConfigs)) {
@@ -92,6 +92,10 @@ const presetUsage = computed(() => {
 const canSwitchModel = (): boolean => {
   if (modelForm.value?.saving) {
     showToast?.('正在保存，请等待完成后再切换', true)
+    return false
+  }
+  if (modelForm.value?.testing) {
+    showToast?.('正在测试请求，请等待完成后再切换', true)
     return false
   }
   return confirmDiscard(modelForm.value?.dirty ?? false)
@@ -261,7 +265,7 @@ const clearRoleStats = async (slotIndex: number | null): Promise<void> => {
         </div>
         <div v-else :key="selectedCategory" class="model-panel">
           <div v-if="selectedCategory === 'router'" class="role-toolbar">
-            <fieldset class="router-channel-group" :disabled="modelForm?.saving">
+            <fieldset class="router-channel-group" :disabled="modelForm?.saving || modelForm?.testing">
               <legend class="sr-only">Router 决策通道</legend>
               <label v-for="channel in routerChannels" :key="channel.key"
                      class="channel-option" :class="{checked: selectedRouterChannel === channel.key}">

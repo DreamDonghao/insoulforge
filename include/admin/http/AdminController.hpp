@@ -30,6 +30,10 @@ namespace insoulforge {
 
         ADD_METHOD_TO(AdminController::saveLLMConfig, "/admin/api/llm-config", drogon::Post);
 
+        ADD_METHOD_TO(AdminController::fetchLLMModels, "/admin/api/llm-models", drogon::Post);
+
+        ADD_METHOD_TO(AdminController::testLLMConfig, "/admin/api/llm-test", drogon::Post);
+
         ADD_METHOD_TO(AdminController::getLLMRequestStats, "/admin/api/llm-request-stats", drogon::Get);
 
         ADD_METHOD_TO(AdminController::clearLLMRequestStats, "/admin/api/llm-request-stats", drogon::Delete);
@@ -218,6 +222,18 @@ namespace insoulforge {
         /// @param req HTTP 请求，body 包含 name、models 数组（以及 routerJev 的可选 enabled）
         /// @param callback HTTP 响应回调
         auto saveLLMConfig(drogon::HttpRequestPtr req,
+          std::function<void(const drogon::HttpResponsePtr &)> callback) const -> drogon::Task<>;
+
+        /// @brief 按请求体中的接口连接信息向上游获取可用模型名称列表
+        /// @param req HTTP 请求，body 包含 baseUrl 及可选的 apiKey、path、proxyEnabled、proxyUrl
+        /// @param callback HTTP 响应回调
+        auto fetchLLMModels(drogon::HttpRequestPtr req,
+          std::function<void(const drogon::HttpResponsePtr &)> callback) const -> drogon::Task<>;
+
+        /// @brief 使用请求体中的当前模型配置发起一次测试请求，并将报文记录到请求调试（HttpTrace）。
+        /// @param req HTTP 请求，body 包含 role、model 对象及 routerJev 所需的 actionCriteria
+        /// @param callback HTTP 响应回调
+        auto testLLMConfig(drogon::HttpRequestPtr req,
           std::function<void(const drogon::HttpResponsePtr &)> callback) const -> drogon::Task<>;
 
         /// @brief 查询各模型槽位累计与近 24 小时的请求数、失败数和成功率

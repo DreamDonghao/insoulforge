@@ -26,9 +26,32 @@ const SelectFieldStub = {
   }
 }
 
+const ModelNameFieldStub = {
+  props: ['modelValue', 'id', 'disabled', 'baseUrl', 'apiKey', 'path', 'proxyEnabled', 'proxyUrl'],
+  render() {
+    return vue.h('div', {
+      'data-model-field': 'true',
+      'data-base-url': this.baseUrl,
+      'data-path': this.path,
+      'data-proxy-enabled': String(Boolean(this.proxyEnabled))
+    }, [
+      vue.h('input', {id: this.id, value: this.modelValue, disabled: this.disabled, type: 'text'}),
+      vue.h('button', {type: 'button', disabled: this.disabled}, '获取模型')
+    ])
+  }
+}
+
 function loadDependency(name, base = fileURLToPath(new URL('../src/features/llm', import.meta.url))) {
-  if (name === 'vue') return {...vue, inject: () => () => {}, onMounted() {}, onBeforeUnmount() {}}
+  if (name === 'vue') {
+    return {
+      ...vue,
+      inject: () => () => {},
+      onMounted() {},
+      onBeforeUnmount() {}
+    }
+  }
   if (name.endsWith('SelectField.vue')) return {default: SelectFieldStub}
+  if (name.endsWith('ModelNameField.vue')) return {default: ModelNameFieldStub}
   if (name.endsWith('.vue')) return {default: {render: () => null}}
   const path = resolve(base, `${name}.ts`), module = {exports: {}}
   const code = ts.transpileModule(readFileSync(path, 'utf8'), {
@@ -46,12 +69,14 @@ function defaultModel(overrides = {}) {
   }
 }
 
-function form(name = 'imageGeneration', overrides = {}, extraProps = {}) {
+function form(name = 'imageGeneration', overrides = {}, extraProps = {}, fetchImpl) {
   const requests = [], events = []
   const module = {exports: {}}
   new Function('require', 'module', 'exports', 'fetch', outputText)(name => loadDependency(name),
     module, module.exports, async (url, options) => {
-      requests.push({url, body: JSON.parse(options.body)})
+      const body = JSON.parse(options.body)
+      requests.push({url, body})
+      if (fetchImpl) return fetchImpl(url, body, options)
       return {ok: true, json: async () => ({success: true})}
     })
   const props = vue.reactive({
@@ -66,7 +91,7 @@ function form(name = 'imageGeneration', overrides = {}, extraProps = {}) {
     expose() {}, emit: (...args) => events.push(args)
   })))
   return {state, props, requests, events, dispose: () => scope.stop(),
-    html: () => renderToString(vue.createSSRApp({components: {SelectField: SelectFieldStub}, setup: () => ({...state, ...props}), render}))}
+    html: () => renderToString(vue.createSSRApp({components: {SelectField: SelectFieldStub, ModelNameField: ModelNameFieldStub}, setup: () => ({...state, ...props}), render}))}
 }
 
 test('image API selector switches standard paths but preserves custom paths, credentials and edit path', async () => {
@@ -295,7 +320,150 @@ test('preset model takes precedence without erasing the local model', async () =
     assert.equal(view.requests[0].body.models[0].model, 'local')
     view.props.presets[0].model = ''
     assert.equal(view.state.slotBadgeText(view.state.activeConfig), 'local')
-    assert.ok((await view.html()).includes('id="model-executor-0-model"'))
+    const unpinnedHtml = await view.html()
+    assert.ok(unpinnedHtml.includes('id="model-executor-0-model"'))
+    assert.ok(unpinnedHtml.includes('data-base-url="https://example.org"'))
+    assert.ok(unpinnedHtml.includes('获取模型'))
+  } finally {
+    view.dispose()
+  }
+})
+
+test('test model request sends effective current config, shows success or error, and links to RequestDebug', async () => {
+  const view = form('executor', {
+    model: 'local-chat',
+    presetId: 'shared',
+    maxTokens: 256,
+    temperature: 0.4,
+    topP: 0.85,
+    reasoningEffort: 'high',
+    promptCacheKeyEnabled: true,
+    sessionMarkerEnabled: true,
+    timeoutSeconds: 45
+  }, {
+    presets: [{
+      id: 'shared',
+      name: 'Shared',
+      apiKey: 'preset-key',
+      baseUrl: 'https://preset.example.com/v1',
+      path: '/chat/completions',
+      model: 'preset-model',
+      proxyEnabled: true,
+      proxyUrl: 'http://proxy.example.com:8080'
+    }]
+  }, async (url) => {
+    if (url === '/admin/api/llm-test') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          durationMs: 320,
+          trace: {
+            method: 'POST',
+            url: 'https://preset.example.com/v1/chat/completions',
+            status: 200,
+            durationMs: 320,
+            requestBody: '{"model":"preset-model"}',
+            responseBody: '{"choices":[{"message":{"content":"OK"}}]}'
+          }
+        })
+      }
+    }
+    return {ok: true, status: 200, json: async () => ({success: true})}
+  })
+
+  try {
+    let html = await view.html()
+    assert.ok(html.includes('测试请求'))
+
+    await view.state.testLLMConfig()
+    assert.equal(view.requests.length, 1)
+    assert.equal(view.requests[0].url, '/admin/api/llm-test')
+    assert.equal(view.requests[0].body.role, 'executor')
+    assert.equal(view.requests[0].body.model.apiKey, 'preset-key')
+    assert.equal(view.requests[0].body.model.baseUrl, 'https://preset.example.com/v1')
+    assert.equal(view.requests[0].body.model.model, 'preset-model')
+    assert.equal(view.requests[0].body.model.proxyEnabled, true)
+    assert.equal(view.requests[0].body.model.proxyUrl, 'http://proxy.example.com:8080')
+    assert.equal(view.requests[0].body.model.maxTokens, 256)
+    assert.equal(view.requests[0].body.model.reasoningEffort, 'high')
+    assert.equal(view.requests[0].body.model.promptCacheKeyEnabled, true)
+    assert.equal(view.requests[0].body.model.sessionMarkerEnabled, true)
+    assert.equal(view.state.testResult.ok, true)
+    assert.equal(view.state.testResult.trace.status, 200)
+
+    html = await view.html()
+    assert.ok(html.includes('测试成功（320 ms）'))
+    assert.ok(html.includes('查看请求详情'))
+
+    // Editing the draft invalidates both the result and its open detail view.
+    view.state.testDetailOpen = true
+    view.state.activeConfig.temperature = 0.9
+    assert.equal(view.state.testResult, null)
+    assert.equal(view.state.testDetailOpen, false)
+    assert.equal(view.state.dirty, true)
+    view.state.testDetailOpen = false
+    assert.equal(view.state.activeConfig.temperature, 0.9)
+  } finally {
+    view.dispose()
+  }
+
+  const failingView = form('executor', {
+    apiKey: 'k',
+    baseUrl: 'https://api.example.com/v1',
+    path: '/chat/completions',
+    model: 'gpt-4o'
+  }, {}, async () => ({
+    ok: false,
+    status: 502,
+    json: async () => ({
+      success: false,
+      error: '模型 HTTP 请求失败: status=401',
+      durationMs: 1250,
+      trace: {
+        method: 'POST',
+        url: 'https://api.example.com/v1/chat/completions',
+        status: 401,
+        durationMs: 1250,
+        requestBody: '{"model":"gpt-4o"}',
+        responseBody: '{"error":{"message":"invalid api key"}}'
+      }
+    })
+  }))
+  try {
+    await failingView.state.testLLMConfig()
+    assert.equal(failingView.state.testResult.ok, false)
+    assert.equal(failingView.state.testResult.trace.status, 401)
+    const html = await failingView.html()
+    assert.ok(html.includes('测试失败（1.25 s）：模型 HTTP 请求失败: status=401'))
+    assert.ok(html.includes('查看请求详情'))
+
+    // Missing model fails locally without sending request or pointing to RequestDebug
+    failingView.state.activeConfig.model = ''
+    await failingView.state.testLLMConfig()
+    assert.equal(failingView.requests.length, 1)
+    assert.equal(failingView.state.testResult.ok, false)
+    assert.match(failingView.state.testResult.message, /请先填写模型名称/)
+  } finally {
+    failingView.dispose()
+  }
+})
+
+test('pending test cannot publish stale results after the effective preset changes', async () => {
+  let finish
+  const view = form('executor', {presetId: 'a'}, {
+    presets: [{id: 'a', name: 'A', baseUrl: 'https://example.org', apiKey: 'a', model: 'a'}]
+  }, () => new Promise(resolve => { finish = resolve }))
+  try {
+    const pending = view.state.testLLMConfig()
+    assert.equal(view.state.testing, true)
+    assert.match(await view.html(), /class="slot-pill active"[^>]*disabled/)
+    view.props.presets[0].model = 'b'
+    finish({ok: true, status: 200, json: async () => ({success: true})})
+    await pending
+    assert.equal(view.state.testing, false)
+    assert.equal(view.state.testResult, null)
   } finally {
     view.dispose()
   }

@@ -15,8 +15,33 @@
 #include <infrastructure/JsonUtil.hpp>
 #include <infrastructure/NumericTypes.hpp>
 #include <infrastructure/SessionId.hpp>
+#include <infrastructure/http/HttpTrace.hpp>
 
 namespace insoulforge::HttpUtil {
+    /// @brief 检查 HTTP(S) 前缀及非空主机部分，不验证网络可达性。
+    [[nodiscard]] auto isValidHttpBaseUrl(std::string_view url) -> bool;
+
+    /// @brief 省略 URL 中的用户信息、查询串与片段，供请求调试和日志使用。
+    [[nodiscard]] auto displayUrl(std::string url) -> std::string;
+
+    /// @brief 按实际请求的路径规则拼接调试地址，并隐藏已知认证凭据。
+    [[nodiscard]] auto traceUrl(std::string baseUrl, std::string path, std::string_view bearerToken,
+      const std::optional<std::string> &proxyUrl) -> std::string;
+
+    /// @brief 从调试文本移除已知的认证凭据。
+    [[nodiscard]] auto redactCredentials(
+      std::string text, std::string_view bearerToken, const std::optional<std::string> &proxyUrl) -> std::string;
+
+    struct TracedResponse {
+        drogon::HttpResponsePtr response;
+        HttpTraceEntry trace;
+    };
+
+    /// @brief 发送一次请求并返回调试快照；由调用方将快照写入 HttpTrace。
+    auto sendWithTrace(std::string tag, std::string baseUrl, std::string path, drogon::HttpMethod method, json body,
+      std::string bearerToken, f64 timeout, std::optional<SessionId> sessionId, bool traceResponse,
+      std::optional<std::string> proxyUrl) -> drogon::Task<TracedResponse>;
+
     /// @brief 复制 JSON 并省略其中的 base64 图片，保留提示词和其他可读参数。
     [[nodiscard]] auto redactImagePayloads(const json &value) -> json;
 

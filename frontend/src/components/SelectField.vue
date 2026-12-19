@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {dropdownPosition} from '../utils/dropdownPosition'
 import {computed, nextTick, onBeforeUnmount, ref, useAttrs, watch} from 'vue'
 
 export interface SelectOption {
@@ -113,48 +114,12 @@ const scrollActiveIntoView = (): void => {
 
 const updatePosition = (): void => {
   if (!open.value || !trigger.value || typeof window === 'undefined') return
-  const rect = trigger.value.getBoundingClientRect()
-  const vw = window.innerWidth
-  const vh = window.innerHeight
-  const viewport = window.visualViewport
-  const visibleTop = viewport?.offsetTop ?? 0
-  const visibleBottom = visibleTop + (viewport?.height ?? vh)
-  if (rect.bottom < visibleTop || rect.top > visibleBottom || rect.right < 0 || rect.left > vw) {
-    closeMenu(false)
-    return
-  }
-  const gap = 6
-  const margin = 8
-  const maxListHeight = 280
-  const spaceBelow = Math.max(0, visibleBottom - rect.bottom - gap - margin)
-  const spaceAbove = Math.max(0, rect.top - visibleTop - gap - margin)
-  const measuredHeight = popup.value?.scrollHeight ?? Math.min(props.options.length * 40 + 8, maxListHeight)
-  const desiredHeight = Math.min(measuredHeight, maxListHeight)
-
-  const placeTop = spaceBelow < Math.min(desiredHeight, 180) && spaceAbove > spaceBelow
-  placement.value = placeTop ? 'top' : 'bottom'
-  const availableHeight = Math.min(maxListHeight, Math.floor(placeTop ? spaceAbove : spaceBelow))
-
-  const minWidth = Math.min(rect.width, vw - margin * 2)
-  const maxWidth = Math.max(minWidth, Math.min(vw - margin * 2, 420))
-  const popupWidth = Math.min(maxWidth, Math.max(minWidth, popup.value?.offsetWidth ?? minWidth))
-  const left = Math.max(margin, Math.min(rect.left, vw - margin - popupWidth))
-
-  const style: Record<string, string> = {
-    position: 'fixed',
-    left: `${Math.round(left)}px`,
-    minWidth: `${Math.round(minWidth)}px`,
-    maxWidth: `${Math.round(maxWidth)}px`,
-    maxHeight: `${availableHeight}px`
-  }
-  if (placeTop) {
-    style.top = 'auto'
-    style.bottom = `${Math.round(vh - rect.top + gap)}px`
-  } else {
-    style.top = `${Math.round(rect.bottom + gap)}px`
-    style.bottom = 'auto'
-  }
-  popupStyle.value = style
+  const position = dropdownPosition(trigger.value.getBoundingClientRect(), popup.value, {
+    maxListHeight: 280, estimate: props.options.length * 40 + 8, threshold: 180, widthLimit: 420
+  })
+  if (!position) return closeMenu(false)
+  placement.value = position.placeTop ? 'top' : 'bottom'
+  popupStyle.value = position.style
 }
 
 const handleOutsidePointerDown = (event: Event): void => {

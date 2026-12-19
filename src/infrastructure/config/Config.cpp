@@ -118,6 +118,18 @@ namespace insoulforge {
             return {};
         }
 
+        // 新提交的草稿与保存请求遵循表单下限，保留旧配置文件的加载兼容性。
+        auto validateModelInput(const json &value) -> std::expected<void, ConfigError> {
+            if (auto result = validateFields(value); !result) {
+                return result;
+            }
+            if (value.contains("maxTokens") && value.at("maxTokens") < 1) {
+                return std::unexpected(
+                  ConfigError{.type = ConfigErrorType::InvalidArgument, .message = "maxTokens 必须是大于 0 的整数"});
+            }
+            return {};
+        }
+
         auto validateProxy(const json &model, std::string_view label) -> std::expected<void, ConfigError> {
             if (getBool(model, "proxyEnabled")) {
                 try {
@@ -136,7 +148,7 @@ namespace insoulforge {
             apiConfig.baseUrl = trim(getStr(cfg, "baseUrl"));
             apiConfig.path = trim(getStr(cfg, "path"));
             apiConfig.model = trim(getStr(cfg, "model"));
-            apiConfig.timeoutSeconds = getInt(cfg, "timeoutSeconds");
+            apiConfig.timeoutSeconds = getInt(cfg, "timeoutSeconds", apiConfig.timeoutSeconds);
             apiConfig.maxRetries = getInt(cfg, "maxRetries");
             apiConfig.proxyEnabled = getBool(cfg, "proxyEnabled");
             apiConfig.proxyUrl = trim(getStr(cfg, "proxyUrl"));
@@ -145,22 +157,55 @@ namespace insoulforge {
             }
         }
 
+        auto parseModelFields(const json &cfg, const bool isReplyModel) -> ChatModelConfig {
+            ChatModelConfig item;
+            loadApiFields(cfg, item.api);
+            item.params.maxTokens = getInt(cfg, "maxTokens", item.params.maxTokens);
+            item.params.temperature = getDouble(cfg, "temperature", item.params.temperature);
+            item.params.topP = getDouble(cfg, "topP", item.params.topP);
+            item.params.promptCacheKeyEnabled = isReplyModel && getBool(cfg, "promptCacheKeyEnabled", false);
+            item.params.sessionMarkerEnabled = isReplyModel && getBool(cfg, "sessionMarkerEnabled", false);
+            return item;
+        }
+
         auto loadChatList(const json &list, const bool isReplyModel) -> std::vector<ChatModelConfig> {
             std::vector<ChatModelConfig> result;
             result.reserve(list.size());
             for (const auto &cfg: list) {
-                ChatModelConfig item;
-                loadApiFields(cfg, item.api);
-                item.params.maxTokens = getInt(cfg, "maxTokens");
-                item.params.temperature = getDouble(cfg, "temperature");
-                item.params.topP = getDouble(cfg, "topP");
-                item.params.promptCacheKeyEnabled = isReplyModel && getBool(cfg, "promptCacheKeyEnabled", false);
-                item.params.sessionMarkerEnabled = isReplyModel && getBool(cfg, "sessionMarkerEnabled", false);
-                result.push_back(std::move(item));
+                result.push_back(parseModelFields(cfg, isReplyModel));
             }
             return result;
         }
     } // namespace
+
+    auto Config::validateActionCriteria(const json &criteria) -> std::expected<void, ConfigError> {
+        if (!criteria.is_object() || criteria.size() != 3) {
+            return std::unexpected(ConfigError{.type = ConfigErrorType::InvalidArgument,
+              .message = "Router Jev 回复判定文案必须包含 skip、reply 和 unclear"});
+        }
+        for (const auto *choice: {"skip", "reply", "unclear"}) {
+            const auto &text = atOrNull(criteria, choice);
+            if (!text.is_string() || trim(text.get<std::string>()).empty()) {
+                return std::unexpected(ConfigError{.type = ConfigErrorType::InvalidArgument,
+                  .message = std::format("Router Jev 的 {} 判定文案必须是非空字符串", choice)});
+            }
+        }
+        return {};
+    }
+
+    auto Config::parseModelDraft(const json &model, const std::string_view role)
+      -> std::expected<ChatModelConfig, ConfigError> {
+        if (!role.empty() && std::ranges::find(kLlmRoles, role) == kLlmRoles.end()) {
+            return std::unexpected(ConfigError{.type = ConfigErrorType::InvalidArgument, .message = "未知的模型用途"});
+        }
+        if (auto result = validateModelInput(model); !result) {
+            return std::unexpected(result.error());
+        }
+        if (auto result = validateProxy(model, "模型"); !result) {
+            return std::unexpected(result.error());
+        }
+        return parseModelFields(model, role == "executor");
+    }
 
     auto Config::instance() -> Config & {
         static Config config{};
@@ -206,16 +251,8 @@ namespace insoulforge {
               ConfigError{.type = ConfigErrorType::InvalidArgument, .message = "routerJevEnabled 必须是布尔值"});
         }
         const auto &criteria = llm.at("routerJevActionCriteria");
-        if (!criteria.is_object() || criteria.size() != 3) {
-            return std::unexpected(ConfigError{.type = ConfigErrorType::InvalidArgument,
-              .message = "Router Jev 回复判定文案必须包含 skip、reply 和 unclear"});
-        }
-        for (const auto *choice: {"skip", "reply", "unclear"}) {
-            const auto &text = atOrNull(criteria, choice);
-            if (!text.is_string() || trim(text.get<std::string>()).empty()) {
-                return std::unexpected(ConfigError{.type = ConfigErrorType::InvalidArgument,
-                  .message = std::format("Router Jev 的 {} 判定文案必须是非空字符串", choice)});
-            }
+        if (auto result = validateActionCriteria(criteria); !result) {
+            return result;
         }
         for (const auto *role: kLlmRoles) {
             auto &models = llm.at(role);
@@ -434,6 +471,11 @@ namespace insoulforge {
         return routerJev;
     }
 
+    auto Config::botNameSnapshot() const -> std::string {
+        std::scoped_lock lock(m_updateMutex);
+        return botName;
+    }
+
     auto Config::enabledRouterJevSettings() const -> RouterJevSettings {
         std::scoped_lock lock(m_updateMutex);
         if (!routerJevEnabled) {
@@ -592,7 +634,7 @@ namespace insoulforge {
         if (value.is_array()) {
             modelsPtr = &value;
         } else if (value.is_object()) {
-            if (auto result = validateFields(value); !result) {
+            if (auto result = validateModelInput(value); !result) {
                 return result;
             }
             if (value.contains("models") && value["models"].is_array()) {
@@ -601,7 +643,7 @@ namespace insoulforge {
         }
         if (modelsPtr) {
             for (const auto &item: *modelsPtr) {
-                if (auto result = validateFields(item); !result) {
+                if (auto result = validateModelInput(item); !result) {
                     return result;
                 }
             }

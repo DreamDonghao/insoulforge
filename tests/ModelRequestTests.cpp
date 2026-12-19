@@ -10,13 +10,18 @@
 
 #include <drogon/drogon.h>
 #include <openssl/evp.h>
+#include <png.h>
 #include <trantor/net/EventLoopThread.h>
 
 #include <infrastructure/config/Config.hpp>
+#include <infrastructure/http/HttpTrace.hpp>
+#include <infrastructure/http/HttpUtil.hpp>
 #include <infrastructure/storage/Database.hpp>
 #include <workflow/MessageRouter.hpp>
 #include <workflow/agent/llm/JevClient.hpp>
 #include <workflow/agent/llm/LlmClient.hpp>
+#include <workflow/agent/llm/ModelDiscovery.hpp>
+#include <workflow/agent/llm/ModelTestService.hpp>
 #include <workflow/agent/llm/usage/ModelStatsStore.hpp>
 #include <workflow/agent/tools/image/ImageGenerationService.hpp>
 #include <workflow/message/MessageRecord.hpp>
@@ -632,6 +637,148 @@ namespace {
             require(!cancelled && cancelled.error().contains("取消") && fixture.count("cancel") == 1 &&
                       fixture.count("cancel-backup") == 0,
               "cancelled maintenance retried its request, switched to fallback, or lost its cancellation reason");
+
+            // 获取可用模型名称列表：标准 /v1/models、路径前缀推导、/models -> /v1/models 回退、models
+            // 字段格式、代理与错误提示
+            const auto standardModels = co_await ModelDiscovery::fetchModels(
+              {.apiKey = "list-key", .baseUrl = endpoint + "/v1", .path = "/chat/completions"});
+            require(standardModels && *standardModels == std::vector<std::string>{"claude-3.5", "gpt-4o"},
+              "fetchModels failed on standard OpenAI /v1/models response");
+
+            const auto derivedModels = co_await ModelDiscovery::fetchModels(
+              {.apiKey = "list-key", .baseUrl = endpoint, .path = "/v1/chat/completions"});
+            require(derivedModels && *derivedModels == std::vector<std::string>{"claude-3.5", "gpt-4o"},
+              "fetchModels failed to derive /v1/models from request path prefix");
+
+            for (const auto *path: {"alt/chat/completions?version=2", "/alt/embeddings#section"}) {
+                const auto models = co_await ModelDiscovery::fetchModels({.baseUrl = endpoint, .path = path});
+                require(models && *models == std::vector<std::string>{"deepseek-chat", "llama3"},
+                  "query or fragment discarded the model discovery path prefix");
+            }
+
+            const auto fallbackModels = co_await ModelDiscovery::fetchModels(
+              {.apiKey = "list-key", .baseUrl = endpoint, .path = "/chat/completions"});
+            require(fallbackModels && *fallbackModels == std::vector<std::string>{"claude-3.5", "gpt-4o"},
+              "fetchModels did not fall back from /models 404 to /v1/models");
+
+            const auto altFormatModels =
+              co_await ModelDiscovery::fetchModels({.apiKey = "", .baseUrl = endpoint + "/alt", .path = ""});
+            require(altFormatModels && *altFormatModels == std::vector<std::string>{"deepseek-chat", "llama3"},
+              "fetchModels failed on models array response");
+
+            const auto proxiedModels = co_await ModelDiscovery::fetchModels({.apiKey = "list-key",
+              .baseUrl = "http://models.invalid/v1",
+              .path = "/chat/completions",
+              .proxyEnabled = true,
+              .proxyUrl = endpoint});
+            require(proxiedModels && *proxiedModels == std::vector<std::string>{"claude-3.5", "gpt-4o"},
+              "fetchModels did not route through enabled HTTP proxy");
+
+            const auto unauthorizedModels = co_await ModelDiscovery::fetchModels(
+              {.apiKey = "wrong-key", .baseUrl = endpoint + "/v1", .path = "/chat/completions"});
+            require(!unauthorizedModels && unauthorizedModels.error().contains("401") &&
+                      unauthorizedModels.error().contains("不支持"),
+              "fetchModels did not report HTTP 401 auth/unsupported hint");
+
+            const auto badJsonModels =
+              co_await ModelDiscovery::fetchModels({.apiKey = "", .baseUrl = endpoint + "/bad-json", .path = ""});
+            require(
+              !badJsonModels && badJsonModels.error().contains("JSON"), "fetchModels did not reject non-JSON response");
+
+            // 测试模型请求：携带完整配置、记录到 HttpTrace（请求调试）、不记入稳定性统计
+            HttpTrace::instance().clear();
+            ModelStatsStore::clearStats();
+            ModelTestService::ModelTestRequest executorTest;
+            executorTest.role = "executor";
+            executorTest.api = apiFor(endpoint, "test-exec", 0);
+            executorTest.api.path = "model-fixture";
+            executorTest.api.reasoningEffort = "medium";
+            executorTest.params.maxTokens = 321;
+            executorTest.params.temperature = 0.5;
+            executorTest.params.topP = 0.8;
+            executorTest.params.promptCacheKeyEnabled = true;
+            executorTest.params.sessionMarkerEnabled = true;
+            const auto execTestRes = co_await ModelTestService::testModelRequest(executorTest);
+            require(execTestRes.has_value() && execTestRes->trace.status == 200 &&
+                      execTestRes->trace.url == endpoint + "/model-[已隐藏]" &&
+                      execTestRes->trace.requestBody.contains("test-exec") &&
+                      execTestRes->trace.responseBody.contains("choices"),
+              "testModelRequest failed or omitted trace for executor role");
+            {
+                std::lock_guard lock(fixture.mutex);
+                const auto &body = fixture.bodies.at("test-exec");
+                require(body.at("max_tokens") == 321 && body.at("temperature") == 0.5 && body.at("top_p") == 0.8 &&
+                          body.at("reasoning_effort") == "medium" &&
+                          body.at("prompt_cache_key") == "insoulforge:executor:group:0" &&
+                          body.at("messages")[1].at("content") == "insoulforge:executor:group:0",
+                  "testModelRequest did not send all current executor settings");
+            }
+            require(ModelStatsStore::getAllStats().empty(), "testModelRequest polluted stability stats");
+
+            ModelTestService::ModelTestRequest imageTest;
+            imageTest.role = "image";
+            imageTest.api = apiFor(endpoint, "test-vision", 0);
+            const auto visionRes = co_await ModelTestService::testModelRequest(imageTest);
+            require(visionRes.has_value(), "testModelRequest failed for image role");
+            {
+                std::lock_guard lock(fixture.mutex);
+                const auto &content = fixture.bodies.at("test-vision").at("messages")[0].at("content");
+                require(content.is_array() && content[0].at("type") == "image_url",
+                  "testModelRequest did not send multimodal image_url for image role");
+            }
+
+            ModelTestService::ModelTestRequest embedTest;
+            embedTest.role = "embedding";
+            embedTest.api = apiFor(endpoint, "test-embedding", 0);
+            require((co_await ModelTestService::testModelRequest(embedTest)).has_value(),
+              "testModelRequest failed for embedding role");
+
+            ModelTestService::ModelTestRequest jevTest;
+            jevTest.role = "routerJev";
+            jevTest.api = apiFor(endpoint, "jev-window-test", 0);
+            jevTest.actionCriteria = {{"skip", "跳过"}, {"reply", "{botName}回复"}, {"unclear", "不确定"}};
+            require((co_await ModelTestService::testModelRequest(jevTest)).has_value(),
+              "testModelRequest failed for routerJev role");
+
+            ModelTestService::ModelTestRequest imgGenTest;
+            imgGenTest.role = "imageGeneration";
+            imgGenTest.api = apiFor(endpoint, "test-imggen", 0);
+            require((co_await ModelTestService::testModelRequest(imgGenTest)).has_value(),
+              "testModelRequest failed for imageGeneration role");
+
+            ModelTestService::ModelTestRequest asrTest;
+            asrTest.role = "asr";
+            asrTest.api.apiKey = "asr-key";
+            asrTest.api.baseUrl = endpoint;
+            asrTest.api.path = "/asr-key/asr-fixture";
+            asrTest.api.timeoutSeconds = 5;
+            const auto asrResult = co_await ModelTestService::testModelRequest(asrTest);
+            require(asrResult && asrResult->trace.url == endpoint + "/[已隐藏]/asr-fixture",
+              "testModelRequest failed for asr role");
+
+            ModelTestService::ModelTestRequest proxiedTest;
+            proxiedTest.role = "executor";
+            proxiedTest.api = apiFor("http://test-proxy.invalid", "test-proxied", 0);
+            proxiedTest.api.proxyEnabled = true;
+            proxiedTest.api.proxyUrl = endpoint;
+            const auto proxiedTestRes = co_await ModelTestService::testModelRequest(proxiedTest);
+            require(proxiedTestRes.has_value() && proxiedTestRes->trace.proxyUrl == endpoint,
+              "testModelRequest did not route through enabled HTTP proxy");
+
+            ModelTestService::ModelTestRequest failTest;
+            failTest.role = "executor";
+            failTest.api = apiFor(endpoint, "test-status401", 0);
+            const auto failRes = co_await ModelTestService::testModelRequest(failTest);
+            require(!failRes && failRes.error().message.contains("401") && failRes.error().trace.has_value() &&
+                      failRes.error().trace->status == 401 && !failRes.error().trace->responseBody.contains("fixture"),
+              "testModelRequest did not report HTTP 401 failure and trace");
+
+            const auto traces = HttpTrace::instance().query(0, 20);
+            require(traces.size() >= 7 && traces.front().tag == "ModelTest:executor" &&
+                      traces.front().responseBody == failRes.error().trace->responseBody &&
+                      std::ranges::any_of(traces, [](const auto &entry) { return entry.tag == "ModelTest:asr"; }),
+              "testModelRequest did not record traces for RequestDebug");
+
             {
                 std::lock_guard lock(fixture.mutex);
                 require(fixture.consistent, "retry body changed or local settings leaked");
@@ -645,12 +792,118 @@ namespace {
     }
 } // namespace
 
-int main() {
+namespace {
+    void testModelContracts() {
+        using namespace insoulforge;
+        const auto accepts = [](const std::string_view role, const std::string &body) {
+            auto response = drogon::HttpResponse::newHttpResponse();
+            response->setStatusCode(drogon::k200OK);
+            response->setBody(body);
+            return ModelTestService::validateResponse(role, response).has_value();
+        };
+        require(!accepts("executor", R"({"choices":[{}]})"), "missing message accepted");
+        require(!accepts("image", R"({"choices":[{"message":{"content":"   "}}]})"), "blank output accepted");
+        require(accepts("memory", R"({"choices":[{"message":{"content":"OK"}}]})"), "text rejected");
+        require(!accepts("routerJev", R"({"answers":{"other":{}}})"), "missing action accepted");
+        require(
+          !accepts("routerJev", R"({"answers":{"action":{"choice":"other","confidence":1}}})"), "bad choice accepted");
+        require(!accepts("routerJev", R"({"answers":{"action":{"choice":"skip","confidence":2}}})"),
+          "bad confidence accepted");
+        require(accepts("routerJev", R"({"answers":{"action":{"choice":"unclear","confidence":0}}})"),
+          "valid low confidence rejected");
+        require(!accepts("embedding", R"({"data":[{"embedding":[1e100]}]})"), "overflowing embedding accepted");
+        require(accepts("embedding", R"({"data":[{"embedding":[0,1]}]})"), "vector rejected");
+        require(accepts("asr", R"({"text":""})"), "silence rejected");
+        require(!accepts("asr", R"({"text":null})"), "null transcript accepted");
+        require(!accepts("imageGeneration", R"({"data":[{"url":"!"}]})"), "invalid image accepted");
+        require(accepts("imageGeneration", R"({"data":[{"url":"https://example.org/image"}]})"), "image URL rejected");
+
+        const auto body = ModelTestService::buildBody({.role = "image"});
+        const auto url = body.at("messages").at(0).at("content").at(0).at("image_url").at("url").get<std::string>();
+        constexpr std::string_view prefix = "data:image/png;base64,";
+        require(url.starts_with(prefix), "missing PNG data URL");
+        const auto bytes = drogon::utils::base64Decode(url.substr(prefix.size()));
+        png_image image{};
+        image.version = PNG_IMAGE_VERSION;
+        require(png_image_begin_read_from_memory(&image, bytes.data(), bytes.size()) != 0, "invalid PNG header");
+        image.format = PNG_FORMAT_RGB;
+        std::vector<unsigned char> pixels(PNG_IMAGE_SIZE(image));
+        const auto decoded = png_image_finish_read(&image, nullptr, pixels.data(), 0, nullptr);
+        png_image_free(&image);
+        require(decoded != 0 && pixels.size() == 64 * 64 * 3, "invalid image test pixels");
+
+        require(!Config::parseModelDraft({{"maxTokens", 0}}, "executor"), "invalid token count accepted");
+        require(!Config::parseModelDraft({{"topP", 1.1}}, "executor"), "bad topP accepted");
+        require(!Config::parseModelDraft({{"timeoutSeconds", 0}}, "executor"), "zero timeout accepted");
+        require(!Config::parseModelDraft(json::object(), "unsupported"), "unknown role accepted");
+        require(!Config::validateActionCriteria({{"skip", "s"}, {"reply", "r"}, {"unclear", " "}}),
+          "empty criteria accepted");
+        require(HttpUtil::displayUrl("https://user:pass@host:443/v1?key=secret#fragment") == "https://host:443/v1",
+          "trace URL leaks credentials");
+        require(HttpUtil::isValidHttpBaseUrl("https://host/v1") && !HttpUtil::isValidHttpBaseUrl("http:///v1"),
+          "base URL check failed");
+        const auto shortKey = HttpUtil::redactCredentials(R"({"data":[1,true,"Bearer a"]})", "a", std::nullopt);
+        require(shortKey.starts_with(R"({"data":[1,true,)") && !shortKey.contains("Bearer a"),
+          "short key corrupted JSON structure");
+        const auto safe = HttpUtil::redactCredentials(
+          "Bearer test-secret and http://user:pass@host and pass", "test-secret", "http://user:pass@host");
+        require(!safe.contains("test-secret") && !safe.contains("pass"), "trace body leaks credentials");
+    }
+} // namespace
+
+int main(int argc, char **argv) {
+    testModelContracts();
+    if (argc == 2 && std::string_view(argv[1]) == "--contracts") {
+        return 0;
+    }
+
     const auto path = std::filesystem::temp_directory_path() /
                       ("insoulforge-model-requests-" +
                         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".json");
     testConfiguration(path);
     drogon::app().addListener("127.0.0.1", 0).setThreadNum(1);
+    drogon::app().registerHandler("/v1/models",
+      [](const drogon::HttpRequestPtr &request, std::function<void(const drogon::HttpResponsePtr &)> &&callback) {
+          auto response = drogon::HttpResponse::newHttpResponse();
+          response->setContentTypeCode(drogon::CT_APPLICATION_JSON);
+          if (request->getHeader("authorization") != "Bearer list-key") {
+              response->setStatusCode(drogon::k401Unauthorized);
+              response->setBody(R"({"error":{"message":"invalid key"}})");
+              callback(response);
+              return;
+          }
+          response->setBody(R"({"object":"list","data":[{"id":"gpt-4o"},{"id":"claude-3.5"},{"id":"gpt-4o"}]})");
+          callback(response);
+      },
+      {drogon::Get});
+    drogon::app().registerHandler("/alt/models",
+      [](const drogon::HttpRequestPtr &, std::function<void(const drogon::HttpResponsePtr &)> &&callback) {
+          auto response = drogon::HttpResponse::newHttpResponse();
+          response->setContentTypeCode(drogon::CT_APPLICATION_JSON);
+          response->setBody(R"({"models":[{"name":"llama3"},{"id":"deepseek-chat"}]})");
+          callback(response);
+      },
+      {drogon::Get});
+    drogon::app().registerHandler("/asr-key/asr-fixture",
+      [](const drogon::HttpRequestPtr &request, std::function<void(const drogon::HttpResponsePtr &)> &&callback) {
+          auto response = drogon::HttpResponse::newHttpResponse();
+          response->setContentTypeCode(drogon::CT_APPLICATION_JSON);
+          if (request->getHeader("authorization") != "Bearer asr-key") {
+              response->setStatusCode(drogon::k401Unauthorized);
+              response->setBody(R"({"error":"unauthorized"})");
+          } else {
+              response->setBody(R"({"text":""})");
+          }
+          callback(response);
+      },
+      {drogon::Post});
+    drogon::app().registerHandler("/bad-json/models",
+      [](const drogon::HttpRequestPtr &, std::function<void(const drogon::HttpResponsePtr &)> &&callback) {
+          auto response = drogon::HttpResponse::newHttpResponse();
+          response->setBody("<html>not json</html>");
+          callback(response);
+      },
+      {drogon::Get});
     drogon::app().registerHandler("/model-proxy/check",
       [](const drogon::HttpRequestPtr &request, std::function<void(const drogon::HttpResponsePtr &)> &&callback) {
           auto response = drogon::HttpResponse::newHttpResponse();
@@ -701,7 +954,13 @@ int main() {
             callback(response);
             return;
         }
-        if (key == "embedding-good" || key == "image-good") {
+        if (key == "test-status401") {
+            response->setBody(R"({"error":"invalid Bearer fixture"})");
+            response->setStatusCode(drogon::k401Unauthorized);
+            callback(response);
+            return;
+        }
+        if (key == "embedding-good" || key == "image-good" || key.starts_with("test-")) {
             callback(response);
             return;
         }

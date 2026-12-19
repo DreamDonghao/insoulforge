@@ -14,11 +14,16 @@ const {outputText} = ts.transpileModule(script, {
 })
 let currentAttrs = {}
 const mod = {exports: {}}
-new Function('require', 'module', 'exports', outputText)(() => ({
+const position = {exports: {}}
+new Function('exports', ts.transpileModule(
+  readFileSync(new URL('../src/utils/dropdownPosition.ts', import.meta.url), 'utf8'),
+  {compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020}}
+).outputText)(position.exports)
+new Function('require', 'module', 'exports', outputText)(name => name === 'vue' ? ({
   ...vue,
   useAttrs: () => currentAttrs,
   onBeforeUnmount() {}
-}), mod, mod.exports)
+}) : position.exports, mod, mod.exports)
 const template = compileTemplate({
   source: descriptor.template.content,
   filename: 'SelectField.vue',

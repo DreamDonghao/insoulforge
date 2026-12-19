@@ -4,6 +4,7 @@ import type {ApiResponse, LLMPreset} from '../../vite-env'
 import FieldError from '../../components/FieldError.vue'
 import FieldHelp from '../../components/FieldHelp.vue'
 import NavIcon from '../../components/NavIcon.vue'
+import ModelNameField from './ModelNameField.vue'
 import {useUnsavedChanges} from '../../composables/useUnsavedChanges'
 import {requestError, requestJson} from '../../utils/api'
 
@@ -31,7 +32,7 @@ const error = ref('')
 const showApiKey = ref(false)
 const submitted = ref(false)
 const touched = ref<Record<string, boolean>>({})
-const modelInput = ref<HTMLInputElement | null>(null)
+const modelInput = ref<{focus: () => void, select: () => void} | null>(null)
 const nameInput = ref<HTMLInputElement | null>(null)
 
 const dirty = computed(() => JSON.stringify(draft.value) !== savedSnapshot.value)
@@ -376,15 +377,29 @@ defineExpose({
           <FieldError :field="fieldId('name')" :message="errors[fieldId('name')]"/>
         </div>
 
-        <div class="form-group">
+        <div class="form-group model-name-group">
           <div class="field-label">
             <label :for="fieldId('model')" class="form-label">模型名称（选填）</label>
             <FieldHelp :id="fieldId('model-help')" label="预设模型名称">
               填写后，关联此预设的模型（语音识别除外）统一使用该模型名称，方便一键切换具体模型；留空则仅共享连接与密钥，由各功能单独填写模型名称。
             </FieldHelp>
           </div>
-          <input ref="modelInput" v-bind="fieldAttrs(fieldId('model'))" v-model="activePreset.model"
-                 :disabled="saving" class="form-input" type="text" placeholder="如 anthropic/claude-sonnet-4.5，留空则各功能单独填写">
+          <ModelNameField
+            ref="modelInput"
+            :id="fieldId('model')"
+            v-model="activePreset.model"
+            :disabled="saving"
+            placeholder="如 anthropic/claude-sonnet-4.5，留空则各功能单独填写"
+            :aria-invalid="errors[fieldId('model')] ? true : undefined"
+            :aria-describedby="errors[fieldId('model')] ? `${fieldId('model')}-error` : undefined"
+            :base-url="activePreset.baseUrl"
+            :api-key="activePreset.apiKey"
+            :path="activePreset.path"
+            :proxy-enabled="activePreset.proxyEnabled"
+            :proxy-url="activePreset.proxyUrl"
+            :context-key="activePreset.id"
+            @blur="touchField(fieldId('model'))"
+          />
           <FieldError :field="fieldId('model')" :message="errors[fieldId('model')]"/>
         </div>
 
@@ -639,6 +654,8 @@ defineExpose({
 }
 
 .field-label { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.config-section .model-name-group { align-items: start; }
+.config-section .model-name-group > .field-label { min-height: 36px; }
 .form-label { margin: 0; }
 .form-input {
   height: 36px;
@@ -659,6 +676,7 @@ defineExpose({
 
 @media (max-width: 600px) {
   .config-section .form-group { grid-template-columns: minmax(0, 1fr); }
+  .config-section .model-name-group > .field-label { min-height: 0; }
   .form-group :deep(.form-error) { grid-column: 1 / -1; }
   .preset-pill, .preset-add-btn { min-height: 44px; }
 }

@@ -470,7 +470,7 @@ Router 在系统消息和明确 @ 机器人规则之后、Jev/Router 模型请�
 群列表仅返回 `hasAdditionalPrompt`，避免批量传输全文。此设置仅通过管理后台编辑，不提供群命令。
 
 `ConfigStore` 将 9 类模型角色配置（`routerLlm` / `routerJev` / `executor` / `executorThinking` / `image` / `asr` / `imageGeneration` / `memory` / `embedding`，每类均为 1～10 项的有序优先级数组，另含布尔开关 `routerJevEnabled`）、QQ Bot 配置、记忆和执行参数统一写入
-`data/config.json`。聊天模型可设置 `maxTokens`、`temperature`、`topP` 和 `reasoningEffort`；向量化、Router Jev、语音识别与图片生成不使用这些采样参数。旧版单对象角色配置（含 `router`、`jev` 及已填写的 `executorFallback`）在启动加载时由 `ConfigMigration` 自动迁移为当前角色名与数组结构。
+`data/config.json`。聊天模型可设置 `maxTokens`（测试和保存时须为正整数）、`temperature`、`topP` 和 `reasoningEffort`；向量化、Router Jev、语音识别与图片生成不使用这些采样参数。旧版单对象角色配置（含 `router`、`jev` 及已填写的 `executorFallback`）在启动加载时由 `ConfigMigration` 自动迁移为当前角色名与数组结构。
 后台上传的角色参考图单独保存在 `data/character-image`，不写入配置或公开静态目录；部署时沿用现有 `data/` 持久化挂载。
 `main` 只调用 `Config::initialize("data/config.json")`，统一完成文件读取、迁移、类型转换和运行时加载。
 `ConfigStore` 是配置系统内部的持久化实现，业务代码和管理接口通过 `Config` 读写配置，不分别初始化两层。
@@ -497,6 +497,14 @@ Router Jev 默认指向 OpenRouter Decisions API，`llm.routerJevEnabled` 默认
 JSON 损坏则备份为 `config.json.broken.<时间戳>` 后重建；缺失或类型不匹配的字段会补默认值并回写。管理后台保存时先写入临时文件，再原子替换原文件。
 
 模型预设保存在 `llm.presets`。启动时将旧版 `llm.sources` 合并到预设列表，将槽位 `sourceId` 迁移为 `presetId`，已有 `presetId` 优先。无预设时默认补空数组。加载与保存时统一去掉预设 ID 和引用 ID 的首尾空白，校验通过后才写入文件。`GET /admin/api/llm-configs` 返回预设列表和各用途的原始配置。通过 `POST /admin/api/llm-config` 提交 `{"name":"presets","presets":[...]}` 整体保存预设列表。每项包含唯一的 `id` 与非空且不重复的 `name`、`apiKey`、`baseUrl`，以及选填的 `model`、`path`、`proxyEnabled`、`proxyUrl`。复制预设或从已有模型槽位提取预设时，前端生成独立的标识和不重复名称。提取弹窗保留当前请求路径，保存时只提交预设列表。选择使用新预设会更新当前槽位草稿，保存模型配置后关联生效。模型通过 `presetId` 关联预设，省略该字段时使用独立配置。加载时解析引用：除语音识别外，预设的非空 `model` 优先于各用途保存的模型名称；非空预设 `path` 优先于模型路径，图片编辑路径仍由模型指定。保存预设时校验所有引用，拒绝删除仍在使用的预设，写入成功后更新所有用途的运行时配置。
+
+`POST /admin/api/llm-models` 按请求体中的 `baseUrl` 及可选的 `apiKey`、`path`、`proxyEnabled`、`proxyUrl` 向上游 OpenAI 兼容接口发起 `GET /models`（忽略 `path` 的查询串和片段后按路径前缀推导，无路径前缀且返回 401/404/405 时自动尝试 `/v1/models`），返回去重并排序后的模型 ID 列表，供前端模型预设及各功能配置页的“获取模型”功能搜索和选用。
+
+`POST /admin/api/llm-test` 接收 `role`、前端展开预设后的 `model` 配置及 Router Jev 的 `actionCriteria`。草稿与保存操作共用字段、代理和判定文案校验。测试只请求当前候选一次，不重试、不切换候选、不统计稳定性及 Token 用量。图片生成只测试生成路径，可能产生上游费用。
+
+测试按用途检查输出。对话类要求非空 `choices[0].message.content` 文本，图片理解使用 64×64 PNG。Jev 要求合法的 `answers.action.choice` 和 `confidence`，不应用采纳阈值。图片生成、向量化复用业务解析函数。语音识别上传 0.2 秒静音，允许返回空字符串。可运行 `ctest --test-dir cmake-build-debug -R '^model_contracts$' --output-on-failure` 离线验证这些约定。
+
+测试返回的 `trace` 与「请求调试」中的 `ModelTest:<role>` 记录使用同一份报文快照。请求路径缺少前导斜杠时自动补齐。调试 URL 省略用户信息、查询串和片段，地址和报文均隐藏已知的认证密钥和代理凭据，图片输入和生图响应省略图片数据。语音请求体只保留音频说明。更改当前测试参数时，前端清除旧结果并忽略迟到的响应。
 
 Router Jev 的候选节点共用 `llm.routerJevActionCriteria`。旧配置缺少该对象时补入原有的默认文案。后台读取 `GET /admin/api/llm-configs`，通过 `POST /admin/api/llm-config` 保存 Router Jev 时可提交 `actionCriteria`，包含 `skip`、`reply` 和 `unclear` 三条非空字符串。省略对象会保留已保存的文案。成功保存后，后续 Jev 请求将文案用于 `questions.action.criteria`，并将其中的 `{botName}` 替换为当前机器人名称。
 

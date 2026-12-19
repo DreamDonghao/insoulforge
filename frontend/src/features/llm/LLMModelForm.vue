@@ -1,9 +1,11 @@
 <script lang="ts" setup>
 import NavIcon from '../../components/NavIcon.vue'
-import {computed, inject, nextTick, ref, type Ref, watch} from 'vue'
+import {computed, inject, nextTick, onBeforeUnmount, ref, type Ref, watch} from 'vue'
 import FieldError from '../../components/FieldError.vue'
 import FieldHelp from '../../components/FieldHelp.vue'
 import SelectField, {type SelectOption} from '../../components/SelectField.vue'
+import ModelNameField from './ModelNameField.vue'
+import ModelTestDetailModal, {type ModelTestTrace} from './ModelTestDetailModal.vue'
 import {I32_MAX, numberError} from '../../utils/validation'
 import {useUnsavedChanges} from '../../composables/useUnsavedChanges'
 import type {ApiResponse, LLMConfig, LLMPreset, RouterJevActionCriteria} from '../../vite-env'
@@ -25,7 +27,7 @@ const emit = defineEmits<{
   createPresetFromSlot: [slot: LLMConfig]
 }>()
 
-const showToast = inject<(msg: string, isError?: boolean) => void>('showToast')
+const showToast = inject<((msg: string, isError?: boolean) => void) | undefined>('showToast', undefined)
 
 const hasParameters = computed(() => !['embedding', 'imageGeneration', 'asr'].includes(props.name))
 const hasGenerationParameters = computed(() => hasParameters.value && props.name !== 'routerJev')
@@ -95,6 +97,27 @@ const activeConfig = computed<LLMConfig>(() => models.value[activeSlot.value] ??
 
 const presetFor = (cfg: LLMConfig): LLMPreset | undefined => props.presets?.find(preset => preset.id === cfg.presetId)
 const activePreset = computed(() => presetFor(activeConfig.value))
+const activeConnection = computed(() => {
+  if (activePreset.value) {
+    return {
+      baseUrl: activePreset.value.baseUrl ?? '',
+      apiKey: activePreset.value.apiKey ?? '',
+      path: activePreset.value.path?.trim() || activeConfig.value.path || '',
+      proxyEnabled: Boolean(activePreset.value.proxyEnabled),
+      proxyUrl: activePreset.value.proxyUrl ?? ''
+    }
+  }
+  if (activeConfig.value.presetId) {
+    return {baseUrl: '', apiKey: '', path: '', proxyEnabled: false, proxyUrl: ''}
+  }
+  return {
+    baseUrl: activeConfig.value.baseUrl ?? '',
+    apiKey: activeConfig.value.apiKey ?? '',
+    path: activeConfig.value.path ?? '',
+    proxyEnabled: Boolean(activeConfig.value.proxyEnabled),
+    proxyUrl: activeConfig.value.proxyUrl ?? ''
+  }
+})
 const hasPendingManualCleanup = computed(() =>
   Boolean(activePreset.value && (activeConfig.value.apiKey?.trim() || activeConfig.value.baseUrl?.trim()))
 )
@@ -129,8 +152,14 @@ const presetOptions = computed<SelectOption[]>(() => {
   return list
 })
 
+const clearTestResult = (): void => {
+  testResult.value = null
+  testDetailOpen.value = false
+}
+
 const choosePreset = (id: string): void => {
   showApiKey.value = false
+  clearTestResult()
   if (id) activeConfig.value.presetId = id
   else delete activeConfig.value.presetId
 }
@@ -138,6 +167,7 @@ const detachPresetToManual = (): void => {
   const preset = activePreset.value
   if (!preset) return
   showApiKey.value = false
+  clearTestResult()
   activeConfig.value.apiKey = preset.apiKey ?? ''
   activeConfig.value.baseUrl = preset.baseUrl ?? ''
   if (preset.path?.trim()) activeConfig.value.path = preset.path.trim()
@@ -156,10 +186,21 @@ watch(() => activeConfig.value?.apiType, type => {
 const serializeState = (items: LLMConfig[], enabled: boolean, criteria: RouterJevActionCriteria): string =>
   JSON.stringify(props.name === 'routerJev' ? {enabled, actionCriteria: criteria, models: items} : {models: items})
 
+interface ModelTestResultState {
+  ok: boolean
+  message: string
+  trace?: ModelTestTrace
+}
+
 const saving: Ref<boolean> = ref(false)
+const testing: Ref<boolean> = ref(false)
+const testResult = ref<ModelTestResultState | null>(null)
+const testDetailOpen = ref(false)
+let testAbortController: AbortController | null = null
+const busy = computed(() => saving.value || testing.value)
 const savedState = ref<string>(serializeState(models.value, routerJevEnabled.value, actionCriteria.value))
 const dirty = computed(() => serializeState(models.value, routerJevEnabled.value, actionCriteria.value) !== savedState.value)
-useUnsavedChanges(() => dirty.value, () => saving.value)
+useUnsavedChanges(() => dirty.value, () => busy.value)
 
 const showApiKey: Ref<boolean> = ref(false)
 const rangeHintsDismissed = ref(false)
@@ -167,7 +208,7 @@ const submitted = ref(false)
 const touched = ref<Record<string, boolean>>({})
 
 watch([() => props.initialModels, () => props.initialConfig, () => props.initialEnabled, () => props.initialActionCriteria], () => {
-  const preserveDraft = dirty.value || saving.value
+  const preserveDraft = dirty.value || busy.value
   const incoming = normalizeModelsInput()
   const incomingEnabled = Boolean(props.initialEnabled)
   const incomingCriteria = initialCriteria()
@@ -329,36 +370,41 @@ const validateForm = async (): Promise<boolean> => {
 }
 
 const selectSlot = (index: number): void => {
+  if (busy.value) return
   if (index >= 0 && index < models.value.length) {
     activeSlot.value = index
     showApiKey.value = false
+    clearTestResult()
   }
 }
 
 const addModelSlot = (): void => {
-  if (saving.value || models.value.length >= MAX_MODELS_PER_ROLE) return
+  if (busy.value || models.value.length >= MAX_MODELS_PER_ROLE) return
   models.value.push(createDefaultFallbackSlot(props.name))
   activeSlot.value = models.value.length - 1
   showApiKey.value = false
+  clearTestResult()
 }
 
 const removeModelSlot = (index: number = activeSlot.value): void => {
-  if (saving.value || models.value.length <= 1 || index < 0 || index >= models.value.length) return
+  if (busy.value || models.value.length <= 1 || index < 0 || index >= models.value.length) return
   models.value.splice(index, 1)
   if (activeSlot.value >= models.value.length) {
     activeSlot.value = models.value.length - 1
   }
   showApiKey.value = false
+  clearTestResult()
 }
 
 const moveModelSlot = (offset: -1 | 1): void => {
   const current = activeSlot.value
   const target = current + offset
-  if (saving.value || target < 0 || target >= models.value.length) return
+  if (busy.value || target < 0 || target >= models.value.length) return
   const next = [...models.value]
   ;[next[current], next[target]] = [next[target], next[current]]
   models.value = next
   activeSlot.value = target
+  clearTestResult()
 }
 
 const slotBadgeText = (cfg: LLMConfig): string => {
@@ -411,8 +457,123 @@ const sanitizeSlotForSubmit = (item: LLMConfig): Partial<LLMConfig> => {
   return copy
 }
 
+const formatDuration = (ms: unknown): string => {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return ''
+  return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(2)} s`
+}
+
+const buildEffectiveTestConfig = (): Partial<LLMConfig> => {
+  const effective = sanitizeSlotForSubmit(activeConfig.value)
+  effective.apiKey = activeConnection.value.apiKey.trim()
+  effective.baseUrl = activeConnection.value.baseUrl.trim()
+  effective.path = activeConnection.value.path.trim()
+  effective.proxyEnabled = activeConnection.value.proxyEnabled
+  effective.proxyUrl = activeConnection.value.proxyEnabled ? activeConnection.value.proxyUrl.trim() : ''
+  if (props.name !== 'asr') {
+    effective.model = (activePreset.value?.model?.trim() || activeConfig.value.model?.trim() || '')
+  }
+  delete effective.presetId
+  return effective
+}
+
+const testPayload = computed(() => ({
+  role: props.name,
+  model: buildEffectiveTestConfig(),
+  ...(props.name === 'routerJev' ? {actionCriteria: actionCriteria.value} : {})
+}))
+
+watch(() => JSON.stringify(testPayload.value), () => {
+  testAbortController?.abort()
+  clearTestResult()
+}, {flush: 'sync'})
+
+const validateActiveSlotForTest = (effective: Partial<LLMConfig>): string => {
+  const slotErrors = Object.values(validateSlot(activeConfig.value, activeSlot.value)).filter(Boolean)
+  if (slotErrors.length > 0) return slotErrors[0]
+  if (props.name === 'routerJev') {
+    const criteriaErr = Object.values(criteriaErrors.value).filter(Boolean)
+    if (criteriaErr.length > 0) return criteriaErr[0]
+  }
+  if (!effective.baseUrl) return '请先填写接口地址（Base URL）'
+  try {
+    const url = new URL(effective.baseUrl)
+    if (!['http:', 'https:'].includes(url.protocol) || !url.hostname) throw new Error()
+  } catch {
+    return '请输入有效的 HTTP 或 HTTPS 接口地址'
+  }
+  if (!effective.path) return '请先填写请求路径（Path）'
+  if (props.name !== 'asr' && !effective.model) return '请先填写模型名称'
+  if (['asr', 'routerJev', 'imageGeneration'].includes(props.name) && !effective.apiKey) {
+    return '请先填写 API 密钥'
+  }
+  return ''
+}
+
+const testLLMConfig = async (): Promise<void> => {
+  if (busy.value) return
+  const payload = testPayload.value
+  const validationError = validateActiveSlotForTest(payload.model)
+  if (validationError) {
+    testResult.value = {ok: false, message: `测试未发起：${validationError}`}
+    return
+  }
+
+  testing.value = true
+  clearTestResult()
+  const controller = new AbortController()
+  testAbortController = controller
+  try {
+    const resp = await fetch('/admin/api/llm-test', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      signal: controller.signal,
+      body: JSON.stringify(payload)
+    })
+    const data = await resp.json().catch(() => null) as (ApiResponse & {durationMs?: number, trace?: ModelTestTrace}) | null
+    if (controller.signal.aborted) return
+    const duration = formatDuration(data?.durationMs)
+    const durationSuffix = duration ? `（${duration}）` : ''
+    const trace = data?.trace && typeof data.trace === 'object' ? data.trace : undefined
+    if (resp.ok && data?.success) {
+      testResult.value = {
+        ok: true,
+        message: `测试成功${durationSuffix}`,
+        trace
+      }
+      showToast?.(`模型测试成功${durationSuffix}`)
+    } else {
+      const reason = typeof data?.error === 'string' && data.error.trim()
+        ? data.error.trim()
+        : `请求失败（HTTP ${resp.status}）`
+      testResult.value = {
+        ok: false,
+        message: `测试失败${durationSuffix}：${reason}`,
+        trace
+      }
+      showToast?.(testResult.value.message, true)
+    }
+  } catch (cause) {
+    if (controller.signal.aborted || (cause instanceof Error && cause.name === 'AbortError')) return
+    testResult.value = {
+      ok: false,
+      message: '测试失败：无法连接管理后台服务，请检查网络连接',
+    }
+    showToast?.(testResult.value.message, true)
+  } finally {
+    if (testAbortController === controller) {
+      testAbortController = null
+    }
+    testing.value = false
+  }
+}
+
+onBeforeUnmount(() => {
+  testAbortController?.abort()
+  testAbortController = null
+})
+
 const saveLLMConfig = async (): Promise<void> => {
-  if (saving.value || !(await validateForm())) return
+  if (busy.value || !(await validateForm())) return
   const snapshotModels = models.value.map(item => ({...item}))
   const snapshotEnabled = routerJevEnabled.value
   const snapshotCriteria = {...actionCriteria.value}
@@ -457,7 +618,7 @@ const saveLLMConfig = async (): Promise<void> => {
   }
 }
 
-defineExpose({dirty, saving, slotSummary})
+defineExpose({dirty, saving, testing, testResult, testDetailOpen, slotSummary, testLLMConfig})
 </script>
 
 <template>
@@ -469,7 +630,7 @@ defineExpose({dirty, saving, slotSummary})
           <label :for="`model-${name}-enabled`" class="form-label">启用 Router Jev</label>
           <p :id="`model-${name}-enabled-hint`" class="setting-summary">开启后群聊先按下方顺序请求 Router Jev；关闭后直接由 Router LLM 判断，已填写的配置会保留。</p>
         </div>
-        <input :id="`model-${name}-enabled`" v-model="routerJevEnabled" type="checkbox" :disabled="saving" :aria-describedby="`model-${name}-enabled-hint`">
+        <input :id="`model-${name}-enabled`" v-model="routerJevEnabled" type="checkbox" :disabled="busy" :aria-describedby="`model-${name}-enabled-hint`">
       </div>
     </section>
 
@@ -484,7 +645,7 @@ defineExpose({dirty, saving, slotSummary})
       <div v-for="field in criteriaFields" :key="field.key" class="form-group">
         <label :for="criteriaFieldId(field.key)" class="form-label">{{ field.label }}</label>
         <textarea v-bind="fieldAttrs(criteriaFieldId(field.key))" v-model="actionCriteria[field.key]"
-                  class="form-input criteria-input" rows="3" :disabled="saving" required></textarea>
+                  class="form-input criteria-input" rows="3" :disabled="busy" required></textarea>
         <FieldError :field="criteriaFieldId(field.key)" :message="errors[criteriaFieldId(field.key)]"/>
       </div>
     </section>
@@ -499,7 +660,7 @@ defineExpose({dirty, saving, slotSummary})
         </div>
         <div class="slot-pills" role="tablist" aria-label="候选模型切换">
           <button v-for="(item, idx) in models" :key="idx" type="button" role="tab"
-                  class="slot-pill" :class="{active: idx === activeSlot}"
+                  class="slot-pill" :disabled="busy" :class="{active: idx === activeSlot}"
                   :aria-selected="idx === activeSlot"
                   @click="selectSlot(idx)">
             <span class="sr-only">模型 {{ idx + 1 }}，</span>
@@ -508,14 +669,14 @@ defineExpose({dirty, saving, slotSummary})
             <code class="slot-pill-model">{{ slotBadgeText(item) }}</code>
           </button>
           <button type="button" class="slot-add-btn"
-                  :disabled="saving || models.length >= MAX_MODELS_PER_ROLE" @click="addModelSlot">
+                  :disabled="busy || models.length >= MAX_MODELS_PER_ROLE" @click="addModelSlot">
             + 添加模型
           </button>
         </div>
         <div v-if="models.length > 1" class="slot-action-buttons">
-          <button type="button" class="btn btn-secondary btn-sm" :disabled="saving || activeSlot === 0" @click="moveModelSlot(-1)">上移</button>
-          <button type="button" class="btn btn-secondary btn-sm" :disabled="saving || activeSlot >= models.length - 1" @click="moveModelSlot(1)">下移</button>
-          <button type="button" class="btn btn-danger btn-sm" :disabled="saving || models.length <= 1" @click="removeModelSlot(activeSlot)">删除</button>
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="busy || activeSlot === 0" @click="moveModelSlot(-1)">上移</button>
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="busy || activeSlot >= models.length - 1" @click="moveModelSlot(1)">下移</button>
+          <button type="button" class="btn btn-danger btn-sm" :disabled="busy || models.length <= 1" @click="removeModelSlot(activeSlot)">删除</button>
         </div>
       </div>
     </section>
@@ -531,18 +692,18 @@ defineExpose({dirty, saving, slotSummary})
         </div>
         <div class="preset-inline-actions">
           <button v-if="!activeConfig.presetId && activeConfig.baseUrl?.trim() && activeConfig.apiKey?.trim()"
-                  type="button" class="btn btn-secondary btn-sm" :disabled="saving"
+                  type="button" class="btn btn-secondary btn-sm" :disabled="busy"
                   @click="emit('createPresetFromSlot', activeConfig)">
             保存为预设
           </button>
-          <button type="button" class="btn btn-secondary btn-sm" :disabled="saving" @click="emit('managePresets')">
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="emit('managePresets')">
             {{ presets?.length ? '管理预设' : '新建预设' }}
           </button>
         </div>
       </div>
       <div v-if="name === 'imageGeneration'" class="form-group">
         <span :id="fieldId('apiType') + '-label'" class="form-label">接口类型</span>
-        <fieldset class="segmented-control api-type-switch" :disabled="saving" :aria-labelledby="fieldId('apiType') + '-label'">
+        <fieldset class="segmented-control api-type-switch" :disabled="busy" :aria-labelledby="fieldId('apiType') + '-label'">
           <legend class="sr-only">接口类型</legend>
           <label v-for="option in imageApiTypeOptions" :key="option.value" :class="{active: activeConfig.apiType === option.value}">
             <input class="sr-only" v-model="activeConfig.apiType" type="radio" :name="fieldId('apiType')" :value="option.value">
@@ -554,7 +715,7 @@ defineExpose({dirty, saving, slotSummary})
       </div>
       <div v-if="name === 'imageGeneration' && activeConfig.apiType === 'openai'" class="form-group">
         <label :for="fieldId('editPath')" class="form-label">编辑路径（Edit Path）</label>
-        <input v-bind="fieldAttrs(fieldId('editPath'))" :disabled="saving" v-model="activeConfig.editPath" class="form-input" placeholder="/images/edits" type="text">
+        <input v-bind="fieldAttrs(fieldId('editPath'))" :disabled="busy" v-model="activeConfig.editPath" class="form-input" placeholder="/images/edits" type="text">
         <FieldError :field="fieldId('editPath')" :message="errors[fieldId('editPath')]"/>
       </div>
       <div class="form-group">
@@ -569,7 +730,7 @@ defineExpose({dirty, saving, slotSummary})
           v-bind="fieldAttrs(fieldId('presetId'))"
           :model-value="activeConfig.presetId || ''"
           :options="presetOptions"
-          :disabled="saving"
+          :disabled="busy"
           @update:model-value="choosePreset"
         />
         <FieldError :field="fieldId('presetId')" :message="errors[fieldId('presetId')]"/>
@@ -594,14 +755,14 @@ defineExpose({dirty, saving, slotSummary})
             保存后将改由预设统一管理连接设置，当前模型原有的独立密钥、接口地址与代理设置将被清除。
           </p>
         </div>
-        <button type="button" class="btn btn-secondary btn-sm preset-detach-btn" :disabled="saving" @click="detachPresetToManual">
+        <button type="button" class="btn btn-secondary btn-sm preset-detach-btn" :disabled="busy" @click="detachPresetToManual">
           转为单独填写
         </button>
       </div>
       <div v-if="!activePreset && !activeConfig.presetId" class="form-group">
         <label :for="fieldId('apiKey')" class="form-label">API 密钥</label>
         <div class="secret-input">
-          <input v-bind="fieldAttrs(fieldId('apiKey'))" :disabled="saving" v-model="activeConfig.apiKey" :type="showApiKey ? 'text' : 'password'" class="form-input" placeholder="sk-...">
+          <input v-bind="fieldAttrs(fieldId('apiKey'))" :disabled="busy" v-model="activeConfig.apiKey" :type="showApiKey ? 'text' : 'password'" class="form-input" placeholder="sk-...">
           <button class="secret-toggle" type="button" :aria-controls="fieldId('apiKey')" :aria-pressed="showApiKey"
                   :aria-label="showApiKey ? '隐藏 API 密钥' : '显示 API 密钥'" :title="showApiKey ? '隐藏 API 密钥' : '显示 API 密钥'"
                   @click="showApiKey = !showApiKey"><NavIcon :name="showApiKey ? 'eye-off' : 'eye'"/></button>
@@ -610,17 +771,31 @@ defineExpose({dirty, saving, slotSummary})
       </div>
       <div v-if="!activePreset && !activeConfig.presetId" class="form-group">
         <label :for="fieldId('baseUrl')" class="form-label">接口地址（Base URL）</label>
-        <input v-bind="fieldAttrs(fieldId('baseUrl'))" :disabled="saving" v-model="activeConfig.baseUrl" class="form-input" :placeholder="name === 'asr' ? 'https://api.deepseek.com' : 'https://api.example.com'" type="text">
+        <input v-bind="fieldAttrs(fieldId('baseUrl'))" :disabled="busy" v-model="activeConfig.baseUrl" class="form-input" :placeholder="name === 'asr' ? 'https://api.deepseek.com' : 'https://api.example.com'" type="text">
         <FieldError :field="fieldId('baseUrl')" :message="errors[fieldId('baseUrl')]"/>
       </div>
       <div v-if="!activePreset?.path?.trim()" class="form-group">
         <label :for="fieldId('path')" class="form-label">{{ name === 'imageGeneration' ? '生成路径（Path）' : '请求路径（Path）' }}</label>
-        <input v-bind="fieldAttrs(fieldId('path'))" :disabled="saving" v-model="activeConfig.path" class="form-input" :placeholder="name === 'asr' ? '/v1/tools/asr' : '/v1/chat/completions'" type="text">
+        <input v-bind="fieldAttrs(fieldId('path'))" :disabled="busy" v-model="activeConfig.path" class="form-input" :placeholder="name === 'asr' ? '/v1/tools/asr' : '/v1/chat/completions'" type="text">
         <FieldError :field="fieldId('path')" :message="errors[fieldId('path')]"/>
       </div>
-      <div v-if="name !== 'asr' && !activePreset?.model?.trim()" class="form-group">
+      <div v-if="name !== 'asr' && !activePreset?.model?.trim()" class="form-group model-name-group">
         <label :for="fieldId('model')" class="form-label">模型名称</label>
-        <input v-bind="fieldAttrs(fieldId('model'))" :disabled="saving" v-model="activeConfig.model" class="form-input" placeholder="gpt-4" type="text">
+        <ModelNameField
+          :id="fieldId('model')"
+          v-model="activeConfig.model"
+          :disabled="busy"
+          placeholder="gpt-4"
+          :aria-invalid="errors[fieldId('model')] ? true : undefined"
+          :aria-describedby="errors[fieldId('model')] ? `${fieldId('model')}-error` : undefined"
+          :base-url="activeConnection.baseUrl"
+          :api-key="activeConnection.apiKey"
+          :path="activeConnection.path"
+          :proxy-enabled="activeConnection.proxyEnabled"
+          :proxy-url="activeConnection.proxyUrl"
+          :context-key="`${name}:${activeSlot}:${activeConfig.presetId || ''}`"
+          @blur="touchField(fieldId('model'))"
+        />
         <FieldError :field="fieldId('model')" :message="errors[fieldId('model')]"/>
       </div>
       <div v-if="!activePreset && !activeConfig.presetId" class="form-group checkbox-field">
@@ -628,11 +803,11 @@ defineExpose({dirty, saving, slotSummary})
           <label :for="fieldId('proxyEnabled')" class="form-label">启用出站代理</label>
           <FieldHelp :id="fieldId('proxyEnabled-details')" label="启用出站代理">关闭时直连，已填写的地址会保留。</FieldHelp>
         </div>
-        <input :id="fieldId('proxyEnabled')" v-model="activeConfig.proxyEnabled" type="checkbox" :disabled="saving" :aria-describedby="fieldId('proxyEnabled-details')">
+        <input :id="fieldId('proxyEnabled')" v-model="activeConfig.proxyEnabled" type="checkbox" :disabled="busy" :aria-describedby="fieldId('proxyEnabled-details')">
       </div>
       <div v-if="!activePreset && !activeConfig.presetId && activeConfig.proxyEnabled" class="form-group">
         <label :for="fieldId('proxyUrl')" class="form-label">代理地址</label>
-        <input v-bind="fieldAttrs(fieldId('proxyUrl'), fieldId('proxyUrl') + '-hint')" v-model="activeConfig.proxyUrl" :disabled="saving" class="form-input" placeholder="http://proxy.example.com:8080" type="text" required>
+        <input v-bind="fieldAttrs(fieldId('proxyUrl'), fieldId('proxyUrl') + '-hint')" v-model="activeConfig.proxyUrl" :disabled="busy" class="form-input" placeholder="http://proxy.example.com:8080" type="text" required>
         <p :id="fieldId('proxyUrl') + '-hint'" class="form-hint">使用无需认证的 HTTP 代理。访问 HTTPS 接口时，代理须支持 CONNECT。</p>
         <FieldError :field="fieldId('proxyUrl')" :message="errors[fieldId('proxyUrl')]"/>
       </div>
@@ -647,7 +822,7 @@ defineExpose({dirty, saving, slotSummary})
           <FieldHelp :id="fieldId(field.key + '-details')" :label="field.label">{{ field.help }}</FieldHelp>
         </div>
         <label v-else :for="fieldId(field.key)" class="form-label">{{ field.label }}</label>
-        <input v-bind="fieldAttrs(fieldId(field.key), fieldId(field.key) + '-hint')" :disabled="saving" v-model.number="activeConfig[field.key]" class="form-input" type="number" :min="field.minimum" :max="field.maximum" :step="field.step">
+        <input v-bind="fieldAttrs(fieldId(field.key), fieldId(field.key) + '-hint')" :disabled="busy" v-model.number="activeConfig[field.key]" class="form-input" type="number" :min="field.minimum" :max="field.maximum" :step="field.step">
         <p :id="fieldId(field.key) + '-hint'" class="form-hint range-hint">{{ field.hint }}</p>
         <FieldError :field="fieldId(field.key)" :message="errors[fieldId(field.key)]"/>
       </div>
@@ -656,14 +831,14 @@ defineExpose({dirty, saving, slotSummary})
           <label :for="fieldId('promptCacheKeyEnabled')" class="form-label">发送提示词缓存键</label>
           <FieldHelp :id="fieldId('promptCacheKeyEnabled-details')" label="发送提示词缓存键">默认关闭。开启后发送按会话生成的 prompt_cache_key（如 insoulforge:executor:group:123456）。需接口支持，是否命中缓存由服务端决定。</FieldHelp>
         </div>
-        <input :id="fieldId('promptCacheKeyEnabled')" v-model="activeConfig.promptCacheKeyEnabled" type="checkbox" :disabled="saving" :aria-describedby="fieldId('promptCacheKeyEnabled-details')">
+        <input :id="fieldId('promptCacheKeyEnabled')" v-model="activeConfig.promptCacheKeyEnabled" type="checkbox" :disabled="busy" :aria-describedby="fieldId('promptCacheKeyEnabled-details')">
       </div>
       <div v-if="isReplyModel" class="form-group checkbox-field">
         <div class="field-label">
           <label :for="fieldId('sessionMarkerEnabled')" class="form-label">首条用户消息发送会话标识</label>
           <FieldHelp :id="fieldId('sessionMarkerEnabled-details')" label="首条用户消息发送会话标识">默认关闭。适用于按首条用户消息识别会话的接口；开启后在系统消息后插入独立的会话标识（如 insoulforge:executor:group:123456），原对话上下文紧随其后。</FieldHelp>
         </div>
-        <input :id="fieldId('sessionMarkerEnabled')" v-model="activeConfig.sessionMarkerEnabled" type="checkbox" :disabled="saving" :aria-describedby="fieldId('sessionMarkerEnabled-details')">
+        <input :id="fieldId('sessionMarkerEnabled')" v-model="activeConfig.sessionMarkerEnabled" type="checkbox" :disabled="busy" :aria-describedby="fieldId('sessionMarkerEnabled-details')">
       </div>
       <div v-if="hasGenerationParameters" class="form-group">
         <div class="field-label">
@@ -675,7 +850,7 @@ defineExpose({dirty, saving, slotSummary})
           v-bind="fieldAttrs(fieldId('reasoningEffort'), fieldId('reasoningEffort') + '-hint')"
           v-model="activeConfig.reasoningEffort"
           :options="reasoningEffortOptions"
-          :disabled="saving"
+          :disabled="busy"
         />
         <FieldError :field="fieldId('reasoningEffort')" :message="errors[fieldId('reasoningEffort')]"/>
       </div>
@@ -689,18 +864,46 @@ defineExpose({dirty, saving, slotSummary})
           <FieldHelp :id="fieldId(field.key + '-details')" :label="field.label">{{ field.help }}</FieldHelp>
         </div>
         <label v-else :for="fieldId(field.key)" class="form-label">{{ field.label }}</label>
-        <input v-bind="fieldAttrs(fieldId(field.key), fieldId(field.key) + '-hint')" :disabled="saving" v-model.number="activeConfig[field.key]" class="form-input" type="number" :min="field.minimum" :max="field.maximum" :step="field.step">
+        <input v-bind="fieldAttrs(fieldId(field.key), fieldId(field.key) + '-hint')" :disabled="busy" v-model.number="activeConfig[field.key]" class="form-input" type="number" :min="field.minimum" :max="field.maximum" :step="field.step">
         <p :id="fieldId(field.key) + '-hint'" class="form-hint range-hint">{{ field.hint }}</p>
         <FieldError :field="fieldId(field.key)" :message="errors[fieldId(field.key)]"/>
       </div>
       <p v-if="name === 'imageGeneration'" class="important-note">生图超时不代表服务端未完成，开启重试或自动切换到备用模型可能重复生成并计费，默认不重试。</p>
     </section>
 
+    <p v-if="name === 'imageGeneration'" class="important-note">测试请求会实际生成一张图片，可能产生费用。</p>
     <div class="save-actions">
-      <button :disabled="saving" class="btn btn-primary" type="submit">{{ saving ? '保存中...' : '保存配置' }}</button>
+      <button :disabled="busy" class="btn btn-primary" type="submit">{{ saving ? '保存中...' : '保存配置' }}</button>
+      <button :disabled="busy" class="btn btn-secondary" type="button" @click="testLLMConfig">
+        {{ testing ? '测试中…' : '测试请求' }}
+      </button>
       <p class="save-hint" :class="{'has-changes': dirty}" role="status">{{ dirty ? '有未保存的修改' : '修改后需保存' }}</p>
     </div>
+
+    <div v-if="testResult" class="test-result" :class="testResult.ok ? 'is-success' : 'is-error'"
+         :role="testResult.ok ? 'status' : 'alert'">
+      <div class="test-result-main">
+        <span class="test-result-icon" aria-hidden="true">{{ testResult.ok ? '✓' : '!' }}</span>
+        <div class="test-result-body">
+          <p class="test-result-message">{{ testResult.message }}</p>
+          <p v-if="testResult.trace" class="test-result-hint">可在此直接查看请求与响应详情（已同步记录到请求调试），无需离开当前页面。</p>
+        </div>
+      </div>
+      <div v-if="testResult.trace" class="test-result-actions">
+        <button type="button" class="btn btn-secondary btn-sm test-debug-btn"
+                :disabled="busy" @click="testDetailOpen = true">
+          查看请求详情
+        </button>
+      </div>
+    </div>
   </form>
+  <ModelTestDetailModal
+    v-if="testDetailOpen && testResult?.trace"
+    :trace="testResult.trace"
+    :ok="testResult.ok"
+    :summary="testResult.message"
+    @close="testDetailOpen = false"
+  />
 </template>
 
 <style scoped>
@@ -972,6 +1175,8 @@ defineExpose({dirty, saving, slotSummary})
 }
 .config-section .numeric-field { grid-template-columns: minmax(0, 220px) minmax(0, 160px) minmax(0, 1fr); }
 .config-section .numeric-field::before { width: min(396px, 100%); }
+.config-section .model-name-group { align-items: start; }
+.config-section .model-name-group > .form-label { display: flex; align-items: center; min-height: 36px; }
 .field-label { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .form-label { margin: 0; }
 .form-input {
@@ -1013,8 +1218,71 @@ defineExpose({dirty, saving, slotSummary})
 .important-note { margin-top: 8px; color: var(--warning); }
 .save-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
 .save-hint.has-changes { color: var(--warning); font-weight: 500; }
+.test-result {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 12px 16px;
+  border-radius: var(--radius-md);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.test-result.is-success {
+  background: var(--success-soft);
+  color: var(--success);
+}
+.test-result.is-error {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.test-result-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.test-result-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  border-radius: 50%;
+  border: 1.5px solid currentColor;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+}
+.test-result-body {
+  min-width: 0;
+}
+.test-result-message {
+  margin: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.test-result-hint {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+.test-result-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.test-debug-btn {
+  flex-shrink: 0;
+}
 @media (max-width: 600px) {
   .config-section .form-group { grid-template-columns: minmax(0, 1fr); }
+  .config-section .model-name-group > .form-label { min-height: 0; }
   .config-section .numeric-field { grid-template-columns: minmax(0, 1fr) minmax(0, 120px); }
   .range-hint { display: none; }
   .model-config:not(.range-hints-dismissed) .numeric-field > .form-input:focus ~ .range-hint { display: block; grid-column: 1 / -1; }

@@ -88,6 +88,16 @@ namespace insoulforge {
     /// @details 启动时从 config.json 加载。管理后台保存配置时会更新对应字段。
     class Config {
     public:
+        /// @brief 校验并解析已展开预设的模型草稿；role 为空时仅用于获取模型列表。
+        [[nodiscard]] static auto parseModelDraft(const json &model, std::string_view role = {})
+          -> std::expected<ChatModelConfig, ConfigError>;
+
+        /// @brief 校验 Router Jev 三条判定文案的键名、类型和非空内容。
+        [[nodiscard]] static auto validateActionCriteria(const json &criteria) -> std::expected<void, ConfigError>;
+
+        /// @brief 获取当前机器人名称，供未启用 Jev 时测试判定文案。
+        [[nodiscard]] auto botNameSnapshot() const -> std::string;
+
         static constexpr size_t kMaxModelsPerRole = 10;
 
         ExecutionSettings execution;

@@ -1,6 +1,7 @@
 /// @file AdminControllerSettingsAndTools.cpp
 /// @brief 管理后台 REST API 控制器 - 模型、执行流程、提示词和自定义工具设置
 
+#include <algorithm>
 #include <format>
 #include <limits>
 #include <optional>
@@ -11,8 +12,11 @@
 #include <infrastructure/CommonUtil.hpp>
 #include <infrastructure/NumericTypes.hpp>
 #include <infrastructure/config/Config.hpp>
+#include <infrastructure/http/HttpUtil.hpp>
 #include <infrastructure/logging/Logger.hpp>
 #include <infrastructure/storage/Database.hpp>
+#include <workflow/agent/llm/ModelDiscovery.hpp>
+#include <workflow/agent/llm/ModelTestService.hpp>
 #include <workflow/agent/llm/prompts/PromptService.hpp>
 #include <workflow/agent/llm/prompts/PromptStore.hpp>
 #include <workflow/agent/llm/usage/ModelStatsStore.hpp>
@@ -51,6 +55,129 @@ auto AdminController::saveLLMConfig(
     }
 
     callback(jsonResponse(AdminResponse::okJson("LLM配置已保存")));
+    co_return;
+}
+
+auto AdminController::fetchLLMModels(
+  const HttpRequestPtr req, std::function<void(const HttpResponsePtr &)> callback) const -> Task<> {
+    const auto body = parseJsonBody(req);
+    if (!body || !body->is_object()) {
+        callback(AdminResponse::configErrorResponse(
+          {.type = ConfigErrorType::InvalidArgument, .message = "请求体必须是 JSON 对象"}));
+        co_return;
+    }
+
+    auto draft = Config::parseModelDraft(*body);
+    if (!draft) {
+        callback(AdminResponse::configErrorResponse(draft.error()));
+        co_return;
+    }
+    if (!HttpUtil::isValidHttpBaseUrl(draft->api.baseUrl)) {
+        callback(AdminResponse::configErrorResponse(
+          {.type = ConfigErrorType::InvalidArgument, .message = "请输入有效的 HTTP 或 HTTPS 接口地址"}));
+        co_return;
+    }
+    const auto models = co_await ModelDiscovery::fetchModels(std::move(draft->api));
+    if (!models) {
+        auto response = jsonResponse(AdminResponse::failJson(models.error()));
+        response->setStatusCode(k502BadGateway);
+        response->addHeader("Cache-Control", "no-store");
+        callback(response);
+        co_return;
+    }
+
+    json result = AdminResponse::okJson();
+    result["models"] = *models;
+    auto response = jsonResponse(result);
+    response->addHeader("Cache-Control", "no-store");
+    callback(response);
+    co_return;
+}
+
+auto AdminController::testLLMConfig(
+  const HttpRequestPtr req, std::function<void(const HttpResponsePtr &)> callback) const -> Task<> {
+    const auto body = parseJsonBody(req);
+    if (!body || !body->is_object()) {
+        callback(AdminResponse::configErrorResponse(
+          {.type = ConfigErrorType::InvalidArgument, .message = "请求体必须是 JSON 对象"}));
+        co_return;
+    }
+
+    const auto role = trim(getStr(*body, "role"));
+    if (role.empty()) {
+        callback(
+          AdminResponse::configErrorResponse({.type = ConfigErrorType::InvalidArgument, .message = "缺少模型用途"}));
+        co_return;
+    }
+    const auto &model = atOrNull(*body, "model");
+    auto draft = Config::parseModelDraft(model, role);
+    if (!draft) {
+        callback(AdminResponse::configErrorResponse(draft.error()));
+        co_return;
+    }
+    ModelTestService::ModelTestRequest testReq{.role = role, .api = std::move(draft->api), .params = draft->params};
+    if (!HttpUtil::isValidHttpBaseUrl(testReq.api.baseUrl)) {
+        callback(AdminResponse::configErrorResponse(
+          {.type = ConfigErrorType::InvalidArgument, .message = "请输入有效的 HTTP 或 HTTPS 接口地址"}));
+        co_return;
+    }
+    if (testReq.api.path.empty()) {
+        callback(
+          AdminResponse::configErrorResponse({.type = ConfigErrorType::InvalidArgument, .message = "请填写请求路径"}));
+        co_return;
+    }
+    if (role != "asr" && testReq.api.model.empty()) {
+        callback(
+          AdminResponse::configErrorResponse({.type = ConfigErrorType::InvalidArgument, .message = "请填写模型名称"}));
+        co_return;
+    }
+    if ((role == "asr" || role == "routerJev" || role == "imageGeneration") && testReq.api.apiKey.empty()) {
+        callback(
+          AdminResponse::configErrorResponse({.type = ConfigErrorType::InvalidArgument, .message = "请填写 API 密钥"}));
+        co_return;
+    }
+
+    if (role == "routerJev" && body->contains("actionCriteria")) {
+        const auto &criteria = body->at("actionCriteria");
+        if (auto result = Config::validateActionCriteria(criteria); !result) {
+            callback(AdminResponse::configErrorResponse(result.error()));
+            co_return;
+        }
+        testReq.actionCriteria = criteria;
+    }
+
+    const auto serializeTrace = [](const ModelTestService::ModelTestTrace &trace) -> json {
+        return {
+          {"method", trace.method},
+          {"url", trace.url},
+          {"proxyUrl", trace.proxyUrl},
+          {"status", trace.status},
+          {"durationMs", trace.durationMs},
+          {"requestBody", trace.requestBody},
+          {"responseBody", trace.responseBody},
+        };
+    };
+
+    const auto outcome = co_await ModelTestService::testModelRequest(std::move(testReq));
+    if (!outcome) {
+        json fail = AdminResponse::failJson(outcome.error().message);
+        fail["durationMs"] = outcome.error().durationMs;
+        if (outcome.error().trace) {
+            fail["trace"] = serializeTrace(*outcome.error().trace);
+        }
+        auto response = jsonResponse(fail);
+        response->setStatusCode(k502BadGateway);
+        response->addHeader("Cache-Control", "no-store");
+        callback(response);
+        co_return;
+    }
+
+    json result = AdminResponse::okJson("模型测试请求成功");
+    result["durationMs"] = outcome->durationMs;
+    result["trace"] = serializeTrace(outcome->trace);
+    auto response = jsonResponse(result);
+    response->addHeader("Cache-Control", "no-store");
+    callback(response);
     co_return;
 }
 

@@ -20,7 +20,6 @@ namespace insoulforge {
     namespace {
         /// @brief 日志中错误响应体的截断长度
         constexpr size_t kErrorBodyMaxChars = 500;
-
         /// @brief 是否为可重试的临时性 HTTP 状态码
         auto isRetryableStatus(const i32 status) -> bool { return status == 503 || status == 429 || status == 500; }
 
@@ -249,6 +248,30 @@ namespace insoulforge {
         co_return std::unexpected(std::move(lastError));
     }
 
+    auto LlmClient::parseEmbedding(const json &response) -> std::optional<std::vector<f32>> {
+        const auto &data = atOrNull(response, "data");
+        if (!data.is_array() || data.empty()) {
+            return std::nullopt;
+        }
+        const auto &values = atOrNull(data[0], "embedding");
+        if (!values.is_array() || values.empty()) {
+            return std::nullopt;
+        }
+        std::vector<f32> result;
+        result.reserve(values.size());
+        for (const auto &value: values) {
+            if (!value.is_number()) {
+                return std::nullopt;
+            }
+            const auto number = static_cast<f32>(jsonToDouble(value));
+            if (!std::isfinite(number)) {
+                return std::nullopt;
+            }
+            result.push_back(number);
+        }
+        return result;
+    }
+
     auto LlmClient::requestEmbedding(std::string text, const std::optional<SessionId> sessionId)
       -> drogon::Task<std::expected<std::vector<f32>, std::string>> {
         const auto configs = Config::instance().embeddingConfigs();
@@ -280,9 +303,7 @@ namespace insoulforge {
             json respJson;
             const bool requestOk =
               (*resp)->getStatusCode() == drogon::k200OK && tryParseJson((*resp)->body(), respJson);
-            const json &data = atOrNull(respJson, "data");
-            if (!requestOk || !data.is_array() || data.empty() || !data[0].is_object() ||
-                !atOrNull(data[0], "embedding").is_array()) {
+            if (!requestOk) {
                 ModelStatsStore::recordAttempt("embedding", index, false);
                 const i32 status = static_cast<i32>((*resp)->getStatusCode());
                 Logger::error(sessionId, "Embedding", std::format("请求出错: status={}", status));
@@ -290,21 +311,8 @@ namespace insoulforge {
                 continue;
             }
 
-            std::vector<f32> embedding;
-            bool validValues = true;
-            for (const auto &value: data[0]["embedding"]) {
-                if (!value.is_number()) {
-                    validValues = false;
-                    break;
-                }
-                const auto number = static_cast<f32>(jsonToDouble(value));
-                if (!std::isfinite(number)) {
-                    validValues = false;
-                    break;
-                }
-                embedding.push_back(number);
-            }
-            if (!validValues || embedding.empty()) {
+            auto embedding = parseEmbedding(respJson);
+            if (!embedding) {
                 ModelStatsStore::recordAttempt("embedding", index, false);
                 lastError = "Embedding 模型响应缺少有效向量";
                 Logger::warn(sessionId, "Embedding", std::format("模型 #{} 返回空向量或非法数值", index + 1));
@@ -313,7 +321,7 @@ namespace insoulforge {
 
             logUsage(respJson, config.model, "embedding", sessionId);
             ModelStatsStore::recordAttempt("embedding", index, true);
-            co_return embedding;
+            co_return std::move(*embedding);
         }
 
         if (!anyConfigured) {
