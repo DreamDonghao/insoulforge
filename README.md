@@ -29,8 +29,8 @@ QQ community group: 1097487360
 You’ll need Docker Compose, an existing OneBot service, and credentials for a model provider. Follow the [deployment guide](docs/en/DEPLOYMENT.md) to start InSoulForge.
 
 1. Open the sign-in link from the container logs to access the dashboard.
-2. [Connect your OneBot service](docs/en/DEPLOYMENT.md#5-connect-your-onebot-service) under OneBot settings (OneBot 配置). In Model settings (模型配置), configure a response generation model (回复生成).
-3. Enable a test group under Conversations (会话管理). Mention the bot in that group and ask “What’s your name?”
+2. [Connect your OneBot service](docs/en/DEPLOYMENT.md#5-connect-your-onebot-service) under **OneBot Settings**, then configure a response generation model under **Model Settings**.
+3. Enable a test group under **Conversations**. Mention the bot in that group and ask “What’s your name?”
 
 Once it replies, [customize its replies and personality](docs/en/USAGE.md#group-replies) or [configure memory and context](docs/en/CONFIGURATION.md#memory-and-context).
 
