@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>InSoulForge · 终端聊天演示</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; overflow: hidden; background: #0d1117; color: #e6edf3 }
+  main {
+    width: 1600px; height: 804px; transform-origin: top left;
+    font: 37px/1.4 Menlo, Consolas, "PingFang SC", monospace;
+  }
+  .Bot, #cursor { color: #7ee787 }
+  section { padding: 34px 60px }
+  .line { display: grid; grid-template-columns: 180px 180px auto; align-items: center; height: 76px; white-space: pre }
+  time { color: #7d8590; font-size: 31px }
+  strong { font-weight: 500 }
+  .Alex { color: #79c0ff }
+  .Alice { color: #d2a8ff }
+  .trace {
+    height: 58px; margin-left: 180px; grid-template-columns: 66px 168px auto;
+    font-size: 30px; color: #8b949e;
+  }
+  .trace strong { color: #a1acb9 }
+  .trace + .chat, .chat + .trace { margin-top: 16px }
+  #cursor { margin-top: 14px; width: 19px; height: 37px; background: currentColor }
+</style>
+<main>
+  <section>
+    <div id="log"></div>
+    <div id="cursor"></div>
+  </section>
+</main>
+<script>
+  const params = new URLSearchParams(location.search)
+  const chinese = params.get('lang') === 'zh-CN'
+  if (!chinese) {
+    document.documentElement.lang = 'en'
+    document.title = 'InSoulForge · Terminal chat demo'
+  }
+  const lines = chinese ? [
+    [0,     '14:32', 'Alex',  '周末终于可以出去玩了！'],
+    [1150,  '14:32', 'Alice', '杭州现在天气怎么样？适合拍照吗？'],
+    [2450,  '├─', 'memory', 'Alice 想拍西湖的倒影'],
+    [3300,  '├─', 'router', 'reply'],
+    [3950,  '└─', 'tool',   'get_weather("杭州")  ✓'],
+    [4900,  '14:32', 'Bot',  '杭州现在 22°C，风也不大，正合适呀。'],
+    [7050,  '14:32', 'Bot',  'Alice，你上次说想拍西湖的倒影，今天就去试试？'],
+    [9850,  '14:33', 'Alice', '你居然还记得！'],
+    [11300, '14:33', 'Bot',  '那当然，说好的照片还没给我看呢。']
+  ] : [
+    [0,     '14:32', 'Alex',  "It's finally the weekend!"],
+    [1150,  '14:32', 'Alice', 'How’s Hangzhou looking? Good for photos?'],
+    [2450,  '├─', 'memory', 'Alice wants to capture reflections on West Lake'],
+    [3300,  '├─', 'router', 'reply'],
+    [3950,  '└─', 'tool',   'get_weather("Hangzhou")  ✓'],
+    [4900,  '14:32', 'Bot',   '22°C with a light breeze. Perfect!'],
+    [7050,  '14:32', 'Bot',   'Alice, how about those reflections on West Lake?'],
+    [9850,  '14:33', 'Alice', 'Wait, you remembered?!'],
+    [11300, '14:33', 'Bot',   'Of course! You still owe me those photos.']
+  ]
+  const duration = 16000
+  const tick = chinese ? 65 : 35
+  const log = document.getElementById('log')
+  const cursor = document.getElementById('cursor')
+  const changes = new Set()
+  for (let at = 0; at < duration; at += 500) changes.add(at)
+
+  const rows = lines.map(([start, prefix, name, text]) => {
+    const chat = prefix.includes(':')
+    const row = document.createElement('div')
+    row.className = chat ? 'line chat' : 'line trace'
+    const stamp = document.createElement(chat ? 'time' : 'span')
+    stamp.textContent = prefix
+    const label = document.createElement('strong')
+    label.textContent = name
+    if (chat) label.className = name
+    const message = document.createElement('span')
+    row.append(stamp, label, message)
+    log.append(row)
+
+    changes.add(start)
+    if (name === 'Bot') {
+      for (let i = 1; i < text.length; i++) changes.add(start + i * tick)
+    }
+    return ms => {
+      row.style.display = ms < start ? 'none' : 'grid'
+      const count = Math.floor((ms - start) / tick) + 1
+      message.textContent = name === 'Bot' ? text.slice(0, Math.max(0, count)) : text
+    }
+  })
+
+  // 从完整对话开始循环，静态预览也能看见结尾。
+  const timeline = [...changes].map(ms => (ms + 1000) % duration).sort((a,b) => a-b)
+  function frame(index) {
+    const ms = (timeline[index] + duration - 1000) % duration
+    rows.forEach(draw => draw(ms))
+    cursor.style.visibility = ms % 1000 < 500 ? 'visible' : 'hidden'
+  }
+
+  if (!params.has('render')) {
+    const main = document.querySelector('main')
+    function resize() {
+      main.style.transform = 'scale(' + Math.min(innerWidth/main.offsetWidth, innerHeight/main.offsetHeight) + ')'
+    }
+    resize()
+    addEventListener('resize', resize)
+    let previous = -1
+    function play(ms) {
+      const index = timeline.findLastIndex(t => t <= ms % duration)
+      if (index !== previous) frame(index)
+      previous = index
+      requestAnimationFrame(play)
+    }
+    requestAnimationFrame(play)
+  }
+</script>
+</html>

@@ -1,10 +1,10 @@
 # insoulforge 开发文档
 
-面向开发者的本地构建、调试、架构与贡献指南。服务器部署统一使用 Docker Compose，见[部署教程](DEPLOYMENT.md)；使用说明见 [README](../README.md)，编码规范见 [CODING_STYLE.md](./CODING_STYLE.md)。
+面向开发者的本地构建、调试、架构与贡献指南。服务器部署统一使用 Docker Compose，见[部署教程](DEPLOYMENT.md)；使用说明见[使用指南](USAGE.md)，编码规范见 [CODING_STYLE.md](./CODING_STYLE.md)。
 
 ## 环境要求
 
-以 [Dockerfile](../Dockerfile) 的 `builder` 阶段为准：它是发布镜像实际使用的、可复现的构建环境。CMake
+以 [Dockerfile](../../Dockerfile) 的 `builder` 阶段为准：它是发布镜像实际使用的、可复现的构建环境。CMake
 配置阶段会查找下列依赖；缺失任一必需项会直接失败。
 
 | 依赖                          | 要求                                           | CMake / 构建用途                                       |
@@ -19,7 +19,7 @@
 
 `ninja` 不是必需依赖，但与 Dockerfile 一致，推荐作为 CMake 生成器使用。
 
-llama.cpp 通过 CMake `FetchContent` 下载固定 commit 的源码压缩包、校验 SHA-256 并静态链接，首次配置需要访问 GitHub（不克隆 Git 历史）；源码缓存于构建目录的 `_deps`，不提交到本仓库。当前仅构建 CPU 库，关闭附带工具、服务、测试和 GPU 后端，不需要 Rust、Python 或 GPU SDK。离线构建可通过 `-DFETCHCONTENT_SOURCE_DIR_LLAMA_CPP=/path/to/llama.cpp` 指定对应 commit 的本地源码。更新版本时修改 [cmake/Dependencies.cmake](../cmake/Dependencies.cmake) 的下载 URL 和 `URL_HASH`，并重新验证构建。
+llama.cpp 通过 CMake `FetchContent` 下载固定 commit 的源码压缩包、校验 SHA-256 并静态链接，首次配置需要访问 GitHub（不克隆 Git 历史）；源码缓存于构建目录的 `_deps`，不提交到本仓库。当前仅构建 CPU 库，关闭附带工具、服务、测试和 GPU 后端，不需要 Rust、Python 或 GPU SDK。离线构建可通过 `-DFETCHCONTENT_SOURCE_DIR_LLAMA_CPP=/path/to/llama.cpp` 指定对应 commit 的本地源码。更新版本时修改 [cmake/Dependencies.cmake](../../cmake/Dependencies.cmake) 的下载 URL 和 `URL_HASH`，并重新验证构建。
 
 spdlog 同样通过 `FetchContent` 下载固定 commit 的源码压缩包并校验 SHA-256，使用 `SPDLOG_USE_STD_FORMAT` 开启标准库格式化。离线构建可通过 `-DFETCHCONTENT_SOURCE_DIR_SPDLOG=/path/to/spdlog` 指定对应 commit 的本地源码。
 
@@ -74,7 +74,7 @@ cmake --build cmake-build-release -j    # Linux 可用 -j$(nproc)
 - 可执行文件 → `build/insoulforge/exe/insoulforge`
 - 前端静态文件 → `build/insoulforge/public/`（CMake 会在前端源码变化时自动执行 `npm run build`）
 
-根 CMakeLists.txt 定义后端对象库和主程序。主程序和后端集成测试链接 `insoulforge_backend`，共享对象文件和依赖。新增后端 `.cpp` 由 `src/` 的自动发现规则纳入构建。第三方依赖定义见 [cmake/Dependencies.cmake](../cmake/Dependencies.cmake)，前端和词表产物规则见 [cmake/DeploymentAssets.cmake](../cmake/DeploymentAssets.cmake)。
+根 CMakeLists.txt 定义后端对象库和主程序。主程序和后端集成测试链接 `insoulforge_backend`，共享对象文件和依赖。新增后端 `.cpp` 由 `src/` 的自动发现规则纳入构建。第三方依赖定义见 [cmake/Dependencies.cmake](../../cmake/Dependencies.cmake)，前端和词表产物规则见 [cmake/DeploymentAssets.cmake](../../cmake/DeploymentAssets.cmake)。
 
 ### 日常开发
 
@@ -164,7 +164,7 @@ insoulforge/
 │       ├── components/      # 跨页面复用的 UI 组件
 │       └── features/        # 按访问、执行、会话、LLM、OneBot、工具、诊断与概览归类的页面
 ├── agentTools/               # 自定义工具 JSON（时间、天气、随机数及 PageWeave 网页读取/搜索）
-└── docs/                     # 文档
+└── docs/                     # en/、zh-CN/、assets/ 和 demo/
 ```
 
 `src/main.cpp` 组织一级模块的启动；`workflow/` 组织消息处理及其子模块。
@@ -294,9 +294,9 @@ MessageService → OneBot API
 
 - `ToolRegistry` 以进程内插件管理工具，LLM 调用时按类别分组注入 prompt：
     - `REPLY`：回复工具（`send_message_and_finish` / `finish_turn`），直接结束或发送成功后结束本轮处理
-    - `INFORMATION`：信息工具（`recall_memory` / `deep_think` / `list_scheduled_tasks`），获取数据
-    - `ACTION`：动作工具（`send_face` / `send_image` / `send_sticker` / `save_sticker` / `rename_sticker` /
-      `send_message` / `delete_sticker` / `at_user` / `ban_user` / `add_to_blacklist` / `send_poke` /
+    - `INFORMATION`：信息工具（`recall_memory` / `deep_think` / `list_scheduled_tasks`），获取数据。`send_face` 和 `at_user` 仅生成 CQ 码，也归入此类
+    - `ACTION`：动作工具（`send_image` / `send_sticker` / `save_sticker` / `rename_sticker` /
+      `send_message` / `delete_sticker` / `ban_user` / `add_to_blacklist` / `send_poke` /
       `recall_message` / `create_scheduled_task` / `cancel_scheduled_task` / `demo_async_task`），执行操作
 - 内置工具分为 `builtin.reply`、`builtin.info`、`builtin.action` 三个 `ToolPlugin` 实现，注册代码按类别拆分在
   `src/workflow/agent/tools/plugins/ReplyToolsPlugin.cpp` / `InfoToolsPlugin.cpp` / `ActionToolsPlugin.cpp`。`ToolPluginCatalog`
@@ -334,7 +334,7 @@ MessageService → OneBot API
   网络超时仅表示结果未知，不能据此推断被禁言；记录失败本身不触发新一轮回复或自动重发。
   MessageService 使用 `std::expected<i64, std::string>` 返回发送结果，保留 OneBot 消息 ID 的正负号。工具直接把具体错误反馈给模型；
   工作流不再重复追加发送失败记录。助手消息构造函数接受可选消息 ID，缺失时直接省略该字段。
-  不累计 `send_message_and_finish`、`send_message_and_finish` 的调用参数，避免重复保存正文和引用目标；`finish_turn` 与其他工具继续记录。
+  不累计 `send_message`、`send_message_and_finish` 的调用参数，避免重复保存正文和引用目标；`finish_turn` 与其他工具继续记录。
   `finish_turn` 及有工具历史的流程失败通过 `appendAssistantExecutionRecord` 直接写入 MessageList，不进入入站队列。
   内部记录标记 `record_type=tool_execution` 和执行状态，没有 QQ 消息 ID；仅 Executor 使用包含历史的投影，
   Router、记忆和好感度仍使用默认投影。正常退出持久化和启动恢复沿用现有消息列表机制，不增加数据库表。
@@ -469,7 +469,7 @@ Router 在系统消息和明确 @ 机器人规则之后、Jev/Router 模型请�
 `GET/POST /admin/api/group/{groupId}/prompt` 读取或保存字符串 `additionalPrompt`，空字符串清空设置；
 群列表仅返回 `hasAdditionalPrompt`，避免批量传输全文。此设置仅通过管理后台编辑，不提供群命令。
 
-`ConfigStore` 将 9 类模型角色配置（`routerLlm` / `routerJev` / `executor` / `executorThinking` / `image` / `asr` / `imageGeneration` / `memory` / `embedding`，每类均为 1～10 项的有序优先级数组，另含布尔开关 `routerJevEnabled`）、QQ Bot 配置、记忆和执行参数统一写入
+`ConfigStore` 将 9 类模型角色配置（`routerLlm` / `routerJev` / `executor` / `executorThinking` / `image` / `asr` / `imageGeneration` / `memory` / `embedding`，每类均为 1～10 项的有序优先级数组，另含布尔开关 `routerJevEnabled`）、OneBot 配置、记忆和执行参数统一写入
 `data/config.json`。聊天模型可设置 `maxTokens`（测试和保存时须为正整数）、`temperature`、`topP` 和 `reasoningEffort`；向量化、Router Jev、语音识别与图片生成不使用这些采样参数。旧版单对象角色配置（含 `router`、`jev` 及已填写的 `executorFallback`）在启动加载时由 `ConfigMigration` 自动迁移为当前角色名与数组结构。
 后台上传的角色参考图单独保存在 `data/character-image`，不写入配置或公开静态目录；部署时沿用现有 `data/` 持久化挂载。
 `main` 只调用 `Config::initialize("data/config.json")`，统一完成文件读取、迁移、类型转换和运行时加载。
@@ -632,7 +632,7 @@ OneBot 11 的数字要求仅保留在协议适配层，目标无法转换时不�
 ### 添加前端页面
 
 1. 在 `frontend/src/features/<功能模块>/` 新建页面；仅通用 UI 组件放在 `frontend/src/components/`
-2. 在 `frontend/src/App.vue` 注册导航
+2. 在对应的桌面或手机页面入口注册导航
 3. API 请求路径以 `/admin/api` 开头（dev 模式自动代理到后端）
 
 ### 修改数据库表结构
@@ -675,7 +675,7 @@ OneBot 11 的数字要求仅保留在协议适配层，目标无法转换时不�
   分钟采样可能遗漏短暂峰值，峰值字段是进程启动以来的峰值，不是滚动 24 小时峰值。
   曲线横轴按已有历史自适应，最长显示 24 小时；只有一个采样时居中显示，不补造历史点。
 - **日志**：业务代码只能调用 `Logger`，每条记录显式传入 `sessionId`、来源字符串和内容：
-  `Logger::info(sessionId, "Executor", content)`。系统日志的 `sessionId` 固定为 `0`。日志系统统一生成
+  `Logger::info(sessionId, "Executor", content)`。全局日志的 `sessionId` 为 `null`，文件中写为 `-`。日志系统统一生成
   `[level][session_id][source][content]`，并同时输出到控制台、`logs/bot.log`、`LogBuffer` 和后台日志 WebSocket。
   `LogBuffer` 启动时从滚动文件恢复最近 5000 条；旧格式日志以 `Legacy` 来源保留可查看性。排查消息流水线问题时优先按会话和
   `Router`、`Executor` 来源筛选。
@@ -690,7 +690,7 @@ OneBot 11 的数字要求仅保留在协议适配层，目标无法转换时不�
 
 - 头文件 `.hpp`、源文件 `.cpp`、类 PascalCase、方法 camelCase、成员 `m_` 前缀、静态 `s_` 前缀
 - 包含顺序：标准库 → 第三方 → 项目头文件
-- 格式化使用 `.clang-format`（Google 风格，4 空格缩进，120 列），提交前建议运行 clang-format 与 clang-tidy
+- 格式化使用 `.clang-format`（LLVM 风格，4 空格缩进，120 列），提交前建议运行 clang-format 与 clang-tidy
 - 单例统一 `static ClassName& instance()` + 私有构造
 
 用户身份统一使用 `user_id`，模型上下文与工具参数保持一致，不另作字段名缩写：聊天记录的 `sender`、提及/拍一拍的 `target`、成员事件的 `operator`、人物记忆、会话外号、管理员及黑名单接口和内置工具均遵循这一命名。真实用户使用原始字符串；机器人自身在发送者、提及/拍一拍目标和成员事件操作者位置均使用 `"self"`。实时事件优先按上报的 `self_id` 转换，缺失时使用配置中的机器人账号，两者均不可用时保留原值。Router、命令解析和回复期间的排队判断直接识别 `self`。数据库 v25 自动重命名身份列，并转换历史聊天记录与会话外号，保留原始正文和自定义工具参数。此次迁移同时将用户身份列改为文本，业务层不再要求数字身份。OneBot 原始 CQ 码的 `qq` 参数与既有连接配置键（如 `selfQQNumber`）保持兼容。
@@ -746,11 +746,11 @@ Executor System 由 `ExecutorSystemPrompt` 单例按六部分构建并缓存，�
 
 人物详情的“直接压缩”调用 `POST /admin/api/people/{user_id}/compress`，与每日任务共用维护互斥和压缩流程。有待整理条目先整理，失败跳过；忽略触发阈值（关闭自动压缩时也可使用），沿用配置目标，比值最多为 100%，统计为 0 时也按 100%。目标必须大于 0。结果未减少时返回成功提示但不保存，不改变每日完成标记。
 
-`send_message_and_finish` 成功后通过 `ReplyDecision.messageSent` 标记已送达，工具历史随已发送助手消息保存；Executor 自行收尾，成功发送后不追加 `no_reply`；未发送的结束决策和可记录的失败由 Executor 写入执行记录，工作流仅等待执行完成。发送失败不设置该标记，仍由模型决定后续处理；`finish_turn` 保持未回复语义。
+`send_message_and_finish` 成功后通过 `ReplyDecision.messageSent` 标记已送达，工具历史随已发送助手消息保存；Executor 自行收尾，成功发送后不追加静默结束记录；未发送的结束决策和可记录的失败由 Executor 写入执行记录，工作流仅等待执行完成。发送失败不设置该标记，仍由模型决定后续处理；`finish_turn` 保持未回复语义。
 
 ### OneBot 实现切换与收藏操作快照
 
-`qq.oneBotImplementation` 为 `napcat`（默认）或 `snowluma`，与 HTTP／正向 WebSocket 传输独立。
+`qq.oneBotImplementation` 为 `napcat`（默认）或 `snowluma`，与 HTTP、正向及反向 WebSocket 传输方式独立。
 旧文件补 NapCat；旧客户端省略字段保留当前实现，非法值拒绝保存。后台选择不改变连接地址、Token 或账号。
 配置仅在持久化成功后应用。实现或账号变化触发 WebSocket 重连；名称与私聊默认开关变化不重连。
 实现、传输、任一地址、Token 或账号改变时收藏缓存失效。
@@ -787,3 +787,27 @@ Executor System 由 `ExecutorSystemPrompt` 单例按六部分构建并缓存，�
 - 尚未重写的页面集中记录在 `src/mobile/transitionalPages.ts`，明确作为兼容入口保留，不计为独立手机视图；后续逐项替换，不在已拆分桌面视图中重新添加手机分支。旧 `usePeople`、`useLogs` 路径仅保留重导出以兼容现有引用。
 
 运行 `frontend/tests/uiBoundaries.test.mjs` 检查依赖边界，避免手机 UI 再被导入桌面页面或业务控制器。
+
+## 文档维护规范
+
+### 目录与职责
+
+默认英文首页为 `README.md`，简体中文首页为 `README.zh-CN.md`。两份首页介绍项目、核心特性和快速开始步骤，并提供文档导航。核心特性或文档目录变化时，同步更新两份首页。
+
+| 改动内容 | 维护位置 |
+| --- | --- |
+| 日常操作、角色、会话管理和群聊命令 | [使用指南](USAGE.md) |
+| 配置项、默认值及生效范围 | [配置参考](CONFIGURATION.md) |
+| 部署、更新、迁移和备份 | [部署教程](DEPLOYMENT.md) |
+| 工具、MCP 或 Activity 契约 | [工具参考](TOOLS.md)、[MCP 客户端](MCP.md)、[Activity 开发指南](ACTIVITIES.md) |
+| 架构、工作流程和实现细节 | 本文 |
+| 贡献流程 | [贡献指南](../../CONTRIBUTING.zh-CN.md) |
+
+详细说明只在对应文档中维护，其他位置用链接引用。
+
+### 双语同步
+
+- 以简体中文为维护源。英文文档放在 `docs/en/`，简体中文文档放在 `docs/zh-CN/`，两边的相对目录结构和文件名保持一致。根目录的贡献指南分别为 `CONTRIBUTING.md` 和 `CONTRIBUTING.zh-CN.md`。
+- 新增、修改、重命名或删除文档时，在同一次改动中同步两种语言。表达可按语言习惯调整，技术含义、配置字段、API、命令、枚举值和代码标识符保持一致。必要时在英文说明中标注后台的中文界面名称。
+- 仅两份 README 提供语言切换。子文档使用相对链接，始终跳转到当前语言的文档和首页。修改标题、文件名或目录结构后，检查两个版本的链接、章节锚点和资源路径。
+- 演示动画共用 [HTML 模板](../demo/index.html) 和[渲染脚本](../demo/render.cjs)。准备好 Node.js、可由脚本加载的 `playwright-core`、Chrome、支持中文的字体和 libwebp 的 `img2webp` 后，在仓库根目录执行 `node docs/demo/render.cjs`，生成 `docs/assets/demo.webp` 和 `docs/assets/demo.zh-CN.webp`。检查两版的换行、时序和循环播放。

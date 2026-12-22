@@ -17,7 +17,7 @@ Executor（`ExecutorAgent`）在单个 Agent 循环中通过工具调用生成�
 最后一轮只开放 REPLY 类的 `send_message_and_finish`、`finish_turn`，不会执行查询或动作工具。
 若最大轮数设为 1，第一轮就是仅回复模式。工具结果日志仍保留。
 
-内置三组分别归属 `builtin.send_message_and_finish`、`builtin.info`、`builtin.action` 插件，由 `ToolPluginCatalog`
+内置三组分别归属 `builtin.reply`、`builtin.info`、`builtin.action` 插件，由 `ToolPluginCatalog`
 显式加载；自定义工具（Lua）归属 `custom` 插件并保守注册为 `ACTION`（脚本可发送消息和写入外部服务）。同名工具不能跨插件覆盖；刷新自定义工具只会替换
 `custom` 的工具。
 
@@ -59,7 +59,7 @@ Executor 不会将模型直接输出的文本发送到会话。未调用工具�
 
 | 工具                 | 参数                               | 说明                                                                                                     |
 |----------------------|------------------------------------|----------------------------------------------------------------------------------------------------------|
-| `send_message` | `content`, `group_id?`, `user_id?` | 发送文字后继续处理，最终仍由 `send_message_and_finish` / `finish_turn` 收尾。可指定已启用的目标群或私聊，发送结果记入目标会话 |
+| `send_message` | `content`, `quote_message_id?`, `group_id?`, `user_id?` | 发送文字后继续处理，最终仍由 `send_message_and_finish` / `finish_turn` 收尾。可指定已启用的目标群或私聊，发送结果记入目标会话 |
 
 `send_message` 和 `send_sticker` 的 `group_id`（群号）与 `user_id`（私聊对象 用户 ID）均为数字字符串，不能同时指定，均省略则使用当前会话。
 显式指定的目标必须在后台启用；私聊黑名单用户不可发送，不会自动启用未知私聊。该能力不受跨会话共享开关限制，支持群到私聊、私聊到群和私聊之间发送。
@@ -157,7 +157,7 @@ MCP 远程工具仍由“MCP 服务”管理。
 
 `demo_async_task` 已对模型开放，但工具描述限定为明确测试时调用。后台任务只保存在进程内，正常退出会记录中断；异常退出或重启不会恢复、重试，也不能用它替代可恢复的记忆维护任务。
 
-`generate_image` 使用管理后台“LLM 配置”中的“图片生成”独立配置。默认地址为
+`generate_image` 使用管理后台「模型配置」中的「图片生成」独立配置。默认地址为
 `https://api.openai.com/v1`、路径为 `/images/generations`、模型为 `gpt-image-2.5-flare`，API Key 默认为空，需自行配置。
 可用尺寸取决于实际配置的图片生成接口和模型；尺寸格式通过工具校验后原样传给接口。
 `generate_image` 按 `reference_images` 中的可见图片 ID 或旧消息 ID 和图片索引从当前会话定位原图，在内存中转换为
@@ -177,7 +177,7 @@ MCP 远程工具仍由“MCP 服务”管理。
 base64 数据只用于 OneBot 发送和视觉识别，不保存到聊天记录或日志。生成后复用“图片识别”模型及其哈希缓存，
 识别得到的画面描述会在图片发送成功后写入助手图片消息段，供后续 Router、Executor 和记忆召回使用。
 如果识别不可用或失败，图片仍会发送，消息段改为明确标注“依据生成提示词”的备用描述。
-每次任务只请求一次，不自动重试以避免重复计费；接口请求最长等待 180 秒。生成服务和 OneBot 的实际联通需在部署环境验证。
+图片生成默认每次尝试超时 180 秒、不重试。开启重试可能导致重复生成和计费，详见[配置参考](CONFIGURATION.md#请求超时重试与代理)。生成服务和 OneBot 的实际联通需在部署环境验证。
 
 ## Activity 请求
 
@@ -225,6 +225,22 @@ data/tools/
 **升级说明：数据库 Schema 从 v12 升级到 v13。启动时自动删除旧 `custom_tools` 表，不导出或迁移旧工具内容。**
 更新前如需保留旧工具，请先在旧版管理后台导出，更新后重新导入。其他业务数据不受此迁移影响。Schema v13 → v14 会清理旧 `custom_tool_python` 设置；旧 Python/HTTP 工具文件只跳过加载，不自动删除。
 新版本的备份必须同时保留数据库和 `tools/`（备份整个 `data/` 即可）。
+
+## 导入现成工具
+
+从 [agentTools 目录](../../agentTools/) 选择 JSON 文件，在管理后台「工具配置」中点击「导入」，上传文件，检查脚本配置后启用。
+
+| 文件                   | 功能                          | 额外依赖         |
+|------------------------|-------------------------------|------------------|
+| `random.json`          | 随机数生成                    | 无               |
+| `get_weather.json`     | 天气查询                      | 无               |
+| `fetch_webpage.json`   | 读取动态网页                  | PageWeave 服务   |
+| `search_web.json`      | 读取 Bing 搜索结果页          | PageWeave 服务   |
+| `deepseek_search.json` | DeepSeek 网页搜索，可附带正文 | DeepSeek API Key |
+| `deepseek_fetch.json`  | 读取网页并返回 Markdown 正文  | DeepSeek API Key |
+
+使用 [PageWeave 网页工具](#pageweave-网页工具)前请检查脚本中的 `endpoint`。使用 [DeepSeek 网页工具](#deepseek-网页工具)前需在脚本顶部填写 `api_key`。
+更新仓库不会覆盖 `data/tools/` 中已导入的脚本。同名工具可直接编辑，或删除后重新导入。
 
 ## Lua 自定义工具
 
@@ -361,7 +377,7 @@ ID 必须在当前冻结会话快照中可见，缓存过期时要求重发；�
 
 ### 管理后台 QQ 收藏表情
 
-“收藏表情”页面直接管理当前机器人 QQ 账号的收藏，不写入本地图片缓存。添加支持 **HTTP(S) 图片直链**（不含 URL 账号密码，最多 4096 字符），不需要聊天消息 ID。后端复用 `OneBotClient::downloadFile` 将图片下载至 OneBot/NapCat 主机，再调用 `addCustomFace` 收藏；不支持浏览器本地文件上传、Base64、后台服务器本地路径或网页分享链接。添加后可使用现有描述编辑功能命名。
+“收藏表情”页面直接管理当前机器人 QQ 账号的收藏，不写入本地图片缓存。添加支持 **HTTP(S) 图片直链**（不含 URL 账号密码，最多 4096 字符），不需要聊天消息 ID。后端复用 `OneBotClient::downloadFile` 将图片下载至 OneBot/NapCat 主机，再调用 `addCustomFace` 收藏；直链模式不接受 Base64、后台服务器本地路径或网页分享链接。本地图片可通过下述文件上传方式添加。添加后可使用现有描述编辑功能命名。
 
 [NapCat 收藏接口实现](https://github.com/NapNeko/NapCatQQ/blob/main/packages/napcat-onebot/action/extends/CustomFace.ts) 的 `add_custom_face.file` 要求 NapCat 主机上的本地文件路径，并非通用上传接口，因此未将浏览器文件或后台路径直接传给它。删除通过 `delete_custom_face.res_id` 定位 QQ 资源，不按可能重复的描述名删除；界面必须先确认，删除会影响该账号所有会话的收藏使用。
 

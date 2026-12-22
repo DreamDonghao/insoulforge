@@ -299,13 +299,13 @@ task_id 必须来自当前会话的提醒列表，不接受标题或猜测的编
 以下结合现有仓库文档和工具定义，不表示本次修改了运行行为。
 
 - 项目使用 `REPLY`、`INFORMATION`、`ACTION` 分类。描述应与实际行为一致；有副作用的能力不能仅因描述为“查询”就按只读处理。
-- `reply`、`reply_with_quote`、`no_reply` 是终止回合的工具。全局提示词应交代何时结束；必要查询或动作完成前不要提前终止。
+- `send_message_and_finish`、`finish_turn` 是终止回合的工具。全局提示词应交代何时结束；必要查询或动作完成前不要提前终止。
 - 当前工具轮数有上限，最后一轮仅开放回复工具。不要编写“必须无限查询直到成功”的流程；无法完成时依据已取得结果报告缺口。
 - 私聊会过滤部分群工具。提示词不能假设所有注册工具在每个会话都可用，应以本轮实际提供的工具为准。
 - 自定义 Lua 工具因可发送消息和写入外部服务，统一保守注册为 `ACTION`；不能仅依据“查询”描述假定无副作用。
 - 对没有自动携带聊天上下文的能力，参数说明应要求完整问题和必要材料，避免只传“分析刚才的问题”。
 
-现有实现与维护说明参见 [TOOLS.md](TOOLS.md)、[DEVELOPMENT.md](DEVELOPMENT.md)；内置工具描述示例见 [InfoToolsPlugin.cpp](../src/workflow/agent/tools/plugins/InfoToolsPlugin.cpp)。
+现有实现与维护说明参见 [TOOLS.md](TOOLS.md)、[DEVELOPMENT.md](DEVELOPMENT.md)；内置工具描述示例见 [InfoToolsPlugin.cpp](../../src/workflow/agent/tools/plugins/InfoToolsPlugin.cpp)。
 
 ## 8. 评审、评估与维护
 

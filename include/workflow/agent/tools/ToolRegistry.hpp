@@ -45,7 +45,7 @@ namespace insoulforge {
     };
 
     /// @brief 异步工具处理器
-    // args/ctx 按值传递：协程帧独立持有参数（规范见 docs/CODING_STYLE.md 协程参数规范）
+    // args/ctx 按值传递：协程帧独立持有参数（规范见 docs/zh-CN/CODING_STYLE.md 协程参数规范）
     using ToolHandler = std::function<drogon::Task<std::string>(json args, ToolCallContext ctx)>;
 
     /// @brief 工具可被注入到哪些会话类型

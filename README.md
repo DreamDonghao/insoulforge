@@ -1,342 +1,81 @@
 # InSoulForge
 
-一个基于 Agent 架构的智能 QQ 群聊机器人后端。
+**English** | [简体中文](README.zh-CN.md)
 
-QQ 交流群：1097487360
+**InSoulForge is an open-source AI chatbot backend built on the OneBot protocol.**
 
-> 本项目采用 OneBot 协议标准，不包含任何聊天平台协议的具体实现，也不提供任何连接聊天平台的方法。使用本项目时，您仅可使用合法合规的 OneBot 实现。使用本项目即表示您已阅读、理解并同意：由此产生的一切后果及风险均由您自行承担，本项目不承担任何责任。
+InSoulForge uses an agent to handle group and private conversations through a OneBot service.
+From the web dashboard, you can shape the bot’s personality, choose models, control when it replies in each group, and connect your own tools and services.
 
-## ✨ 特性
+[Quick start](#quick-start) · [User guide](docs/en/USAGE.md) · [Configuration](docs/en/CONFIGURATION.md) · [Documentation](#documentation)
 
-- **Web 管理后台** - 可视化管理会话、模型、提示词与工具配置
-- **自定义角色** - 通过提示词定制机器人的人设与性格，支持为各群聊设置附加提示词
-- **自动回复开关** - 可为各群聊独立开启或关闭普通消息自动回复，关闭后仍可 @ 机器人；支持通过管理后台或管理员命令切换
-- **Jev 决策与智能回复** - 可选用 Jev 专用结构化决策模型快速判断是否回复，减少高频判断对聊天模型的依赖；低置信度或请求失败时由 Router LLM 兜底，再由 Executor 生成回复与调用工具
-- **智能记忆** - 自动提取群友喜好与重要事件，并根据互动更新好感度；可选配 Embedding 模型，按语义相似度召回长期记忆，减少对完整聊天记录的依赖
-- **语音识别** - 使用 OnebotQQ 转码与 DeepSeek 自动转写 QQ 语音
-- **图片识别** - 可单独配置视觉模型识别图片与 GIF 动图，媒体哈希缓存避免重复请求
-- **图片生成与编辑** - 统一使用 `generate_image`，支持文字生图、多张会话图片参考或编辑，也可同时附加上传的角色形象图；任务在后台执行，完成后自动发送到当前会话
-- **多条回复与深度思考** - 一次对话可连续发送多条消息，耗时操作前可先发过程消息，复杂问题按需调用深度思考模型
-- **跨会话发送** - `send_message` 与 `send_sticker` 支持可选 `group_id`（群号）或 `user_id`（私聊 用户 ID），向后台已启用的群或私聊发送消息、表情；两者互斥，均省略则发送到当前会话，与跨会话共享开关无关
-- **自定义工具** - 使用 Lua 脚本与异步 HTTP 请求扩展能力，支持可视化配置及导入导出
-- **MCP 工具** - 支持接入 HTTP MCP 服务，由模型按需查询并启用远程工具
-- **Activity** - 接入自行运行的独立服务，由模型发送自定义请求；服务主动上报工作状态和会话通知，支持可选图片附件，详见[Activity 开发规范](./docs/ACTIVITIES.md)
-- **适配 QQ 功能** - Bot 可自行收藏发送表情包、引用、@ 群友、撤回消息、拍一拍、禁言，并按规则将用户加入全局黑名单
-- **定时与后台任务** - 支持定时触发消息处理，以及图片生成等耗时任务，后台执行完成后发送结果
+![Terminal demo showing Alex and Alice planning a weekend outing. Bot checks the weather in Hangzhou and remembers that Alice wants to photograph reflections on West Lake.](docs/assets/demo.webp)
 
-## 🚀 快速开始
+*The conversation and weather data are simulated. See the [weather tool](agentTools/get_weather.json) used in this example.*
 
-统一使用 **Docker Compose** 部署，完整步骤见 **[部署教程](docs/DEPLOYMENT.md)**。
+QQ community group: 1097487360
 
-教程包含环境准备、Compose 配置选择、后台登录、OneBot 与模型配置，以及迁移、备份、更新和常见问题。
-首次部署可按教程联合启动 InSoulForge 与 NapCat；已有 OneBot 服务时可只部署 InSoulForge。
+## Features
 
-本项目需配合合法合规的 OneBot 协议实现使用。NapCat 仅作为教程示例，请自行确认所选实现的合法合规性。
+- **Group conversations** — Let the bot decide when to join in, or limit replies to direct mentions. It can send several messages, quote earlier messages, and use stickers.
+- **Custom personalities** — Set the bot’s tone and behavior with prompts, add instructions for individual groups, and upload a character image for use in generated artwork.
+- **Memory and relationships** — Keep track of nicknames, preferences, and recent interactions. Add an embedding model to recall long-term memories relevant to the current topic.
+- **Images and voice** — Interpret images and GIFs, transcribe voice messages, generate images from text, or edit them using several images from the conversation.
+- **Model selection** — Choose separate models for reply decisions, response generation, and memory maintenance. Add fallback models where needed.
+- **Tools and integrations** — Extend the bot with Lua scripts and MCP services. An Activity is a service you run independently that can report its status and send notifications to conversations.
 
-## 📖 使用指南
+## Quick start
 
-推荐通过 Web 管理后台进行配置。
+You’ll need Docker Compose, an existing OneBot service, and credentials for a model provider. Follow the [deployment guide](docs/en/DEPLOYMENT.md) to start InSoulForge.
 
-### 群聊命令
+1. Open the sign-in link from the container logs to access the dashboard.
+2. [Connect your OneBot service](docs/en/DEPLOYMENT.md#5-connect-your-onebot-service) under OneBot settings (OneBot 配置). In Model settings (模型配置), configure a response generation model (回复生成).
+3. Enable a test group under Conversations (会话管理). Mention the bot in that group and ask “What’s your name?”
 
-在启用命令解析的群中 @机器人 发送命令；私聊不解析命令，按普通聊天处理：
+Once it replies, [customize its replies and personality](docs/en/USAGE.md#group-replies) or [configure memory and context](docs/en/CONFIGURATION.md#memory-and-context).
 
-| 命令                   | 说明                                                | 权限   |
-|------------------------|-----------------------------------------------------|--------|
-| `/help`                | 显示帮助                                            | 所有人 |
-| `/status`              | 查看当前会话状态                                    | 所有人 |
-| `/admins`              | 查看管理员列表                                      | 所有人 |
-| `/about`               | 关于本项目                                          | 所有人 |
-| `/enable [群号]`       | 启用指定群聊，省略时为当前群                        | 管理员 |
-| `/groupcard on\|off`   | 开启或关闭本群向 Executor 发送群名片                | 管理员 |
-| `/autoreply on\|off`   | 开启或关闭本群普通消息自动回复，关闭后仍可 @ 机器人 | 管理员 |
-| `/disable [群号]`      | 禁用指定群聊，省略时为当前群                        | 管理员 |
-| `/groups`              | 查看已启用的会话列表                                | 管理员 |
-| `/addadmin <用户 ID>`     | 添加管理员                                          | 管理员 |
-| `/deladmin <用户 ID>`     | 移除管理员                                          | 管理员 |
-| `/blacklist`           | 查看全局用户黑名单                                  | 管理员 |
-| `/addblacklist <用户 ID>` | 将用户加入全局用户黑名单                            | 管理员 |
-| `/delblacklist <用户 ID>` | 将用户移出全局用户黑名单                            | 管理员 |
-| `/listemoji`           | 查看QQ收藏表情列表                                  | 管理员 |
-| `/delemoji <名称>`     | 从QQ收藏表情中删除                                  | 管理员 |
-| `/clearimagecache`     | 清除图片和 GIF 描述缓存                             | 管理员 |
+## Documentation
 
-命令支持中文别名，如 `/帮助`、`/状态`、`/启用`。
+### Deployment and everyday use
 
-除管理员命令和后台管理外，Executor 也能调用 `add_to_blacklist`：按工具提示先提醒用户；若其之后仍继续同类恶意行为，
-再将其加入全局黑名单并告知结果。该提醒顺序目前由模型依据聊天记录判断，后端会校验目标是否出现在当前会话记录中，
-并拒绝拉黑管理员和机器人自身。黑名单对所有会话生效。
+| Guide | Topics |
+| --- | --- |
+| [Deployment](docs/en/DEPLOYMENT.md) | Docker Compose, OneBot connections, upgrades, backups, and troubleshooting |
+| [User guide](docs/en/USAGE.md) | Groups, private chats, personalities, administrators, and [group commands](docs/en/USAGE.md#group-commands) |
+| [Configuration](docs/en/CONFIGURATION.md) | Model presets, reply decisions, execution limits, media, and memory |
+| [Tool reference](docs/en/TOOLS.md) | Built-in tools, parameters, and limitations |
 
-## ⚙️ 配置说明
+### Extensions
 
-### OneBot 配置
+| Guide | Topics |
+| --- | --- |
+| [Custom Lua tools](docs/en/TOOLS.md#custom-lua-tools) | [Import existing tools](docs/en/TOOLS.md#import-existing-tools) or write scripts that call external services |
+| [MCP client](docs/en/MCP.md) | Connect HTTP MCP services, discover remote tools, and enable them on demand |
+| [Activity development](docs/en/ACTIVITIES.md) | Handle model requests, synchronize service state, and send notifications |
 
-| 参数               | 说明                                   |
-|--------------------|----------------------------------------|
-| 实现类型           | NapCat（默认）或 SnowLuma，保存后生效 |
-| Access Token       | OneBot API 访问令牌                    |
-| Bot 用户 ID          | 机器人自身的 用户 ID                     |
-| 传输方式           | HTTP 或正向 WebSocket，两者互斥        |
-| HTTP 服务地址      | HTTP 模式下的 OneBot HTTP 服务地址     |
-| WebSocket 服务地址 | WebSocket 模式下的 OneBot 正向连接地址 |
-| Bot 名称           | 机器人在群聊中的名称                   |
+### Development
 
+The backend uses C++ and the dashboard uses Vue 3. Issues and pull requests are welcome.
 
-`qq.oneBotImplementation` 可设为 `napcat` 或 `snowluma`，旧配置默认使用 NapCat。切换实现不会自动修改地址和 Token；
-按所选服务设置 HTTP 或正向 WebSocket 连接，HTTP 模式还需配置事件 POST 上报。
-切换实现、账号或连接配置会使收藏缓存失效；进行中的收藏多步操作若遇配置切换，将停止后续请求并提示刷新重试。
-收藏的删除、改名与列表字段由适配层转换；SnowLuma 支持原生商城表情发送，但其收藏列表缺少完整商城字段，
-因此仅有 URL 的收藏按图片表情发送，不新增从聊天消息收集商城字段的机制。详见[工具参考](docs/TOOLS.md#表情包)。
+| Guide | Topics |
+| --- | --- |
+| [Development](docs/en/DEVELOPMENT.md) | Local builds, architecture, message processing, and debugging |
+| [Contributing](CONTRIBUTING.md) | Branch names, commits, and pre-submission checks |
+| [Coding style](docs/en/CODING_STYLE.md) | C++ types, naming, coroutines, and interfaces |
+| [UI and UX](docs/en/UI_UX_GUIDELINES.md) | Dashboard design and interaction patterns |
+| [Prompts and tools](docs/en/PROMPT_AND_TOOL_GUIDELINES.md) | Prompts, context structure, and tool contracts |
+| [Terminology](docs/en/TERMINOLOGY.md) | Product terminology and feature names |
 
-「执行配置 → 回复时机」可设置回复前等待时间，默认 0 秒。机器人判定需要回复后，按该时间等待再开始生成回复。
+## Contributors
 
-「执行配置 → 私聊」管理新私聊默认启用；兼容保存在 `qq.defaultPrivateEnabled`，保存后立即对新私聊生效，不改变已有会话的启用或禁用状态；
-已有私聊可在「会话管理」中单独启用。私聊直接进入回复生成，不经过 Router，也不附加 Router 回复策略。
-
-### LLM 配置
-
-在「模型配置 → 模型预设」中创建预设，填写预设名称、API 密钥和接口地址，按需填写模型名称、请求路径或出站代理并保存；也可在功能页点击「保存为预设」，在弹窗中确认预设名称和连接设置。弹窗会带入当前请求路径，可按需清空。默认勾选「保存后在当前模型中使用」，取消勾选则只创建预设。保存预设不会提交当前模型的其他修改，温度、Token 等参数会留在表单中。
-
-在模型预设和需要填写模型名称的功能页，填写接口地址后点击「获取模型」，即可搜索、选择上游返回的模型，或将完整列表复制为 JSON。此操作支持出站代理。若上游不提供模型列表，仍可手动输入模型名称。
-
-点击「测试请求」可用当前候选模型的未保存配置发起一次真实请求。测试期间不能切换候选模型或修改参数，修改生效配置后旧结果会清除。点击「查看请求详情」可在当前页查看脱敏后的报文，历史记录可在「请求调试」中查看。测试不会计入本地稳定性和 Token 统计，上游仍可能计费，尤其是图片生成测试会实际生成一张图片。
-
-在「回复决策」「回复生成」「记忆维护」等用途下为候选模型选择预设并保存，即可快速切换模型而不必重复填写连接信息。预设中填写的模型名称会同步用于关联模型（语音识别除外），留空时各用途可单独填写模型名称；通过「复制预设」可在同一接口连接下快速创建不同模型的预设，复制后会自动选中模型名称，副本独立管理，不会改变原有的模型关联。
-
-预设请求路径留空时，各功能使用自身的请求路径，适合对话与向量化共用同一接口服务；填写预设请求路径后会覆盖关联模型的请求路径（图片编辑路径除外）。
-
-修改预设并保存后，所有关联模型的后续请求都会使用新设置。已有模型默认保持「不使用预设（单独填写）」；关联预设后也可点击「转为单独填写」将预设参数复制到当前模型独立调整。切换到预设并保存会清除当前模型原有的独立密钥、接口地址和代理设置。要删除已被引用的预设，请先在关联功能中切换为其他预设或单独填写并保存，再删除预设。
-
-各模型可分别配置：
-
-| 模型         | 用途                                        | 建议配置              |
-|--------------|---------------------------------------------|-----------------------|
-| Router       | Jev 不可用或判定不确定时的回复决策          | 轻量聊天模型，低温度  |
-| Jev          | 群聊消息的优先回复决策（可选）              | Decisions API         |
-| Executor     | 生成回复                                    | 主力聊天模型          |
-| Executor思考 | `deep_think` 工具使用的深度思考模型（可选） | 推理模型，如 DeepSeek |
-| Image        | 图片内容识别                                | 多模态聊天模型        |
-| Memory       | 记忆提取、整理与好感度评分                  | 聊天模型              |
-| Embedding    | 长期记忆向量化与检索（可选）                | 向量模型              |
-
-**Jev 路由**：[Jev](https://docs.typesafe.ai/introduction) 是 TypeSafe 的 System One 结构化决策模型，
-不生成聊天正文，而是返回选项、概率分布和置信度。InSoulForge 将其用于高频回复判断，不确定时再交给 Router LLM，
-使决策与回复生成分工处理；实际延迟与成本收益取决于消息量、阈值及兜底比例。
-
-在「模型配置 → 回复决策」中可配置 Jev 和 Router LLM。勾选「启用 Jev」，填写 API Key、Base URL、Path 和 Model 并保存。默认地址为
-`https://openrouter.ai/api/alpha`、路径为 `/decisions`、模型为 `~typesafe/jev-latest`。Jev 使用
-Decisions API，并非 OpenAI 兼容的聊天接口。新配置默认关闭。关闭或配置不完整时使用 Router LLM，关闭时会保留已填写的密钥。
-Jev 只处理通过硬规则的群聊消息；私聊直接进入 Executor，群内 @机器人和系统任务沿用原有处理。Jev 返回的
-`answers.action.confidence` 低于「最低置信度」（默认 0.60）、缺失或无效，或判断结果为 `unclear`、请求失败时，
-再调用 Router LLM。这里比较的是 `confidence`，不是 `probabilities.reply`；保存阈值后立即生效。
-
-在「模型配置 → 回复决策 → Router Jev」的「回复判定文案」中，可编辑跳过回复、需要回复和无法确定的判断条件。所有 Jev 候选模型共用这三条文案，保存后从下一次判定起生效。`{botName}` 会替换为当前机器人名称。
-
-全局运行配置保存在 `data/config.json`，包括 LLM、OneBot、记忆与执行参数。文件不存在时程序会写入默认内容；缺失或类型错误的字段会在启动时自动修复。配置文件已被
-Git 忽略，Docker 部署时通过 `/opt/insoulforge/data:/app/data` 挂载宿主机数据目录即可持久化。
-
-> `config.json` 不保存管理后台访问令牌。请从服务启动时的终端输出获取当前令牌或登录链接；登录凭据不会写入应用日志文件，也不会展示在网页运行日志中。Docker 部署可查看容器标准输出。不要将令牌提交到仓库或发送给无关人员。
-
-在正在运行的服务终端输入 `login-token` 并回车，可再次显示当前登录令牌和登录链接；不会更换令牌，无需重启服务。
-
-每个模型都可以独立配置「请求超时（秒）」和「失败重试次数」，对应 `timeoutSeconds`（1～3600 的整数）与
-`maxRetries`（0～10 的整数）。重试次数不包含首次请求，0 表示不重试；每次尝试独立计时，重试间隔 1 秒。
-默认保持原有行为：回复决策、回复生成、备用模型与深度思考为 90 秒、重试 3 次；图片识别为 90 秒、不重试；
-记忆维护和图片生成为 180 秒、不重试；向量化为 30 秒、不重试；Jev 为 10 秒、不重试。
-只重试网络请求失败与 HTTP 429、500、503，不重试其他状态码或成功响应中的格式错误。
-前端保存后对后续请求立即生效，已经开始的请求及其重试使用原配置。参数不发送给模型服务，也不会覆盖服务端或代理的超时限制。
-生图超时不代表服务端未生成，开启重试可能重复生成并计费。主回复模型尝试耗尽后才使用备用模型，备用模型使用自身的超时与重试配置。
-
-模型配置中的「启用出站代理」可单独控制各模型的网络出口。默认关闭并直连，关闭时保留已填写的代理地址。勾选后填写
-无需认证的 HTTP 代理地址，例如 `http://proxy.example.com:8080`，保存后对后续请求生效。访问 HTTPS 接口时代理须支持 CONNECT。
-
-**语音识别**：在「模型配置 → 语音识别」填入 DeepSeek API 密钥。默认接口地址为 `https://api.deepseek.com`，
-路径为 `/v1/tools/asr`，超时 90 秒。密钥留空时关闭。OnebotQQ 的事件上报需使用消息段数组，
-并支持 `get_record` 返回转码后的 WAV Base64。启用后，会话中的语音会上传到配置的识别服务，
-聊天记录保存转写文本和状态。语音识别失败时仍处理同条消息里的其他内容。
-[DeepSeek 语音识别接口](https://api-docs.deepseek.com/zh-cn/guides/asr/)
-
-**深度思考**：`Executor思考` 不是全局思考模式开关，而是 `deep_think` 工具使用的模型配置。Executor
-只有在遇到数学计算、多步推理、技术分析等复杂问题时才会按需调用，日常闲聊不会固定走推理模型。
-该工具只接收 `question` 中明确提供的问题、必要条件和相关资料，不会自动发送完整聊天上下文。
-
-### 执行参数
-
-管理后台的“执行配置”页统一管理回复执行流程参数。最大迭代轮数默认 8，范围为 1～100 的整数，
-对应配置文件的 `execution.maxToolRounds`。每轮包含一次 Executor 模型请求及其工具调用处理，同轮多个工具只计一轮；
-最终生成回复也占一轮。达到上限仍未产生回复时，记录错误并结束本次回复流程。
-
-同一会话生成回复期间，新消息继续预处理并写入消息列表，不进行 Router 判断，也不打断当前执行。
-整轮执行及发送结束后，若有新的入站需求，再判断当前上下文是否仍需回复；Router 可同时看到新增消息和末尾已发送内容。
-Router 判断需要回复时，Executor 重新取得最新冻结快照，包含判断期间已完成预处理的新消息；判断跳过时仅在期间又有新消息才重判。
-Router 保留私聊、@机器人及普通系统任务的直接回复规则，忙碌时合并到下一轮。Activity 的 force／judge／silent 模式保持原意。
-旧 `execution.routeWhileReplying` 字段不再生效，加载或保存时移除；管理后台不再提供该开关。
-
-每轮模型请求末尾附带当前轮次和本轮之后的剩余轮数，帮助模型安排查询和收尾；该状态不写入聊天记录。
-最后一轮只开放 `reply`、`reply_with_quote`、`no_reply` 回复工具，非回复工具即使被模型返回也不会执行。
-上限设为 1 时，首轮就只允许回复工具。
-
-助手上下文还保留按顺序排列的工具名、参数和处理状态。`no_reply` 也会保存一条内部执行记录，
-不会发送到 QQ 或触发新回复；执行、发送失败会单独标记。工具历史供后续 Executor 参考，不保存完整工具结果。
-`reply`、`reply_with_quote` 不重复写入工具历史，已发送正文及引用目标仍保留在助手消息中。
-
-保存后无需重启，对后续启动的回复流程生效；正在运行的流程继续使用启动时的上限。旧配置文件启动时自动补默认值，
-手动写入的小数或越界值会恢复为 8 并写回文件。
-
-### 记忆与上下文参数
-
-- **启用好感度** - 默认开启，可在「记忆与上下文」关闭并热更新。关闭后停止评分及写入，模型上下文不提供分数，人物页面隐藏分数、排序和编辑入口；人物记忆继续运行。历史分数保留，重新开启后恢复，不补算关闭期间的变化。明确删除全部人物数据时仍会删除该人的历史分数。
-- **近期上下文上限** - Router 与 Agent 实际可见的最近完整消息数，默认 100
-- **每会话共享消息数** - Executor 从每个其他参与共享的会话读取的近期消息数，默认 10，可在「记忆与上下文」调整
-- **总结触发条数** - 消息预处理完成后，完整消息列表达到或超过该数量时触发一批记忆维护，默认 100
-- **每批总结条数** - 本批参与记忆提取与好感度评估，并在全部处理成功后移除的最旧消息数，默认 50，不能超过触发条数
-- **总结补充上下文条数** - 紧随总结批次的只读消息数，仅帮助模型理解语境，不参与提取或删除，默认 10
-- **会话聊天摘要** - 每批消息总结时同时生成，默认每条目标上限 100 字、每会话保留最近 10 条；按消息起止时间排列，在回复上下文中放在历史消息之前，重启后保留。摘要独立于原始消息，不重新参与人物或长期记忆提取。
-- **总结篇幅** - 会话摘要、人物记忆提取、长期记忆、人物档案、与机器人的关系、近期互动的字数均可在「记忆与上下文」配置并热更新；后三类可分别设置单条和合计字数。字数是模型生成的目标上限，实际长度受模型遵守指令的程度影响，可能超出，程序不强行截断。
-- **Memory 模型 maxTokens** - 在「LLM 配置 → Memory」设置记忆提取与整理的输出 token 上限，默认 4000；旧配置会自动迁移
-- **路由窗口条数** - Jev 和 Router LLM 共用最近 N 条消息，默认 10 条，保存后热更新；实际范围受近期上下文上限限制。
-- **长期记忆召回阈值** - 新记忆与已有长期记忆合并去重时的相似度阈值，默认 0.65
-- **长期记忆注入阈值** - 消息预处理时被动召回并注入当前消息的相似度阈值，默认 0.45
-
-记忆总结与好感度评估在后台异步执行，同一会话同时只处理一批。两者全部成功后统一保存结果，再从完整消息列表移除对应的旧消息；失败时保留消息，等待后续消息触发重试。维护任务本身不持久化，程序重启后也会在收到新消息时重新检查是否需要总结。
-
-会话记忆保存按 QQ 归属的外号 `aliases` 和按消息时间排列的聊天摘要 `conversation_summaries`。已有外号保留并合并，有明确纠正时更新。
-每批先在同一次请求中提取人物待整理条目、好感度和会话聊天摘要；再用新条目召回本会话相关长期记忆，与已有外号一起整理。
-整理结果包含完整外号列表和本批新旧材料的完整长期记忆条目。新条目全部完成向量化后，在同一事务内写入结果并删除参与整理的旧记忆，未召回的旧条目不受影响。
-没有新条目和历史待迁移内容时跳过第二次整理请求；任一步失败都不提交本批结果。
-旧 `recent_events`、`legacy_entries`、纯文本及字符串数组作为本会话历史待整理内容，成功写入长期记忆后才清除，不再直接注入上下文。
-未配置向量服务时仍可更新外号；历史内容保留，等待配置后迁移。后台的「会话外号」沿用原编辑接口，兼容显示尚未迁移的历史字段。
-不再使用短期记忆条数上限；旧配置 `shortTermMemoryMax` 会自动移除，模型输出 token 上限等其他配置不变。
-此流程不改变全局人物档案的每日整理和好感度规则。
-
-群聊与私聊在同一次模型调用中提取按 QQ 归属的人物记忆和好感度变化，两类结果相互独立。人物档案与好感度全局共用，不受「跨会话共享」开关限制；
-该开关只控制原始近期聊天消息。旧会话好感度升级时按 QQ 取已有分数的平均值并四舍五入，之后统一累计。
-人物记忆先追加到 `pending_entries`（包含来源和 UTC 写入时间）。每天按服务器本地时区在凌晨 03:00 开始，
-使用 Memory 模型逐人整理有新条目的人，更新人物档案 `profile`、与机器人的关系 `relationship` 和近期互动 `recent_interactions`。
-人物档案合并事实、偏好及有依据的印象；关系记录熟悉程度、相处方式与重要关系经历；近期互动只保留值得跟进的事项，避免聊天流水账。
-三类记忆去重并按明确证据修正，近期事项逐步遗忘，不设固定天数；每日任务不会为没有新条目的人额外调用模型。
-整理成功后仅删除本次快照中的条目，期间新增的条目保留；失败不覆盖原档案、不删除条目，继续处理其他人，留到下一日再试。
-每日执行状态持久化，停机错过后启动补跑一次，中断的一轮可恢复；首次启动在当天 03:00 前等待、之后立即执行。
-数据库自动升级至 v24；旧固定记忆（或人物档案）、关系和近期互动逐条移入待整理区，原文保留，旧分类清空，已有待整理条目和好感度不变。之后由每日或手动整理按新规则重新归类。
-历史迁移条目的来源标为「历史记忆迁移」，时间为入队时间，不代表事件发生时间；迁移仅执行一次。
-调度每分钟检查一次，开始时间可能延后不足一分钟。Docker 使用容器内时区，请按需要配置 `TZ`。
-后台「人物信息」可按昵称或 QQ 搜索、查看和编辑档案、关系、近期互动、待整理条目及全局好感度。
-点击当前人物的「立即整理」可立即重新整理现有档案，即使没有待整理条目也可执行；与每日任务互斥，不改变每日执行标记。失败或人工编辑冲突时保留原数据。
-缺失昵称在后台最多四路并发查询，单次超时 5 秒、失败冷却 60 秒；列表和详情不等待查询，页面每 2 秒更新进行中的昵称，离开页面后停止轮询。
-Executor 加载最近消息及 `new_messages` 中真实发送者的档案，按 QQ 去重，排除机器人、系统和仅被提及的人；全部待整理条目也可立即使用。
-人物记忆及共享会话消息放在当前会话的最近消息之前；随后是 `new_messages`（尚未交给 Executor 的入站消息）、`sent_messages`（窗口最后一段机器人记录中确认送达的消息）和可选回复策略。
-各组消息不重复，时间可能交错。Executor 取快照时原子标记窗口内记录为已处理，含义仅为已纳入本轮上下文，不保证已经回答。
-标记随记录保存，旧记录默认已处理；窗口外记录不标记，仍可能受窗口截取和总结影响。Router 只读，不改变标记。
-一次执行期间聊天快照保持冻结；每轮请求的 `execution_state` 位于初始 user JSON 最后。
-会话总结复用原整理请求，长期记忆仍只依据原有新人物记忆和召回材料处理，因此联合提取之后仍有整理请求，必要时还有向量请求，并非整批维护只调用一次模型。
-
-「会话管理」中的「跨会话共享」默认关闭，群聊与私聊均可独立开启。只有已启用且开启共享的会话才互相提供、接收近期消息，排除当前会话。
-共享内容来自尚未总结移除的运行时聊天记录，只取三天内的消息，每条消息所有段的可读内容合计最多 200 个 Unicode 字符，超出用 `truncated` 标记。
-Executor 在一次回复开始时把这些见闻冻结到 `shared_conversations`，不附带消息 ID、引用目标、图片索引、工具执行历史或召回记忆，也不共享发送失败和内部系统记录。
-不设置额外的全局上下文预算，请按模型容量自行控制参与会话和每会话条数；私聊开启后，其近期聊天内容同样会提供给其他参与会话。
-模型也可通过 `get_group_messages(group_id)` 主动查询任意已启用群的全部内存消息，不受共享开关、自动共享条数或三天范围限制；每条仍按共享格式截断至 200 个 Unicode 字符，不查询数据库或平台历史。可在“工具配置”中关闭此工具以禁止主动查询。
-
-图片生成等后台耗时任务与记忆维护相互独立，同一会话同时只允许一个耗时任务。任务完成后向原会话发送结果，并通过系统消息触发后续回复；执行或发送失败也通过系统消息交由机器人处理。运行中的任务不会在程序重启后恢复。
-
-`generate_image` 的必填参数为 `prompt`，可选 `size`（默认 `2048x2048`）、`use_self_reference`（默认关闭）和
-`reference_images`。参考图数组中的每项为 `{"message_id":"消息ID","image_index":0}`，只能引用当前会话的图片，
-按数组顺序提交且重复引用自动去重。开启角色参考时，后台角色形象图放在第一张，其后附加聊天参考图；任何参考图读取失败都会终止任务，不会忽略原图直接生图。
-参考图数量受所配置上游接口的支持范围限制。原 `edit_image` 工具已合并到 `generate_image`。
-
-在“模型配置 → 图片生成”选择接口类型：`OpenAI / CLIProxyAPI` 无参考图时调用生成路径（默认 `/images/generations`），
-有参考图时调用编辑路径（默认 `/images/edits`），通过 JSON 的 `images[].image_url` 发送原图；`OpenRouter` 使用同一生成路径
-（通常为 `/images`），参考图通过 `input_references` 发送。Base URL 已包含 `/v1` 时，路径不再重复添加该前缀。
-新配置默认使用 OpenAI；升级时已有配置保留 OpenRouter 请求格式，需要在后台手动切换。配置保存后生效，已启动任务仍使用其读取到的配置。
-
-### 提示词定制
-
-在管理后台可修改 Router 与 Executor 的系统提示词，支持 `{botName}` 占位符自动替换。
-
-## 🔧 高级功能
-
-### 自定义工具
-
-支持通过 Lua 脚本扩展机器人能力：
-
-1. 进入管理后台 → 自定义工具
-2. 点击"添加工具"或"导入"
-3. 填写工具名称、描述、参数定义和 Lua 脚本；网络请求可使用 Lua 的 `http.request()`
-4. 保存并启用
-
-工具支持：
-
-- **参数定义** - JSON Schema 格式，LLM 自动理解
-- **Lua 脚本** - 在进程内运行，可调用受控的消息发送与会话后台任务接口，不必重新编译主程序
-- **异步 HTTP** - Lua 脚本通过 `http.request()` 调用外部服务
-- **说明文档** - Markdown 格式，记录作者、用法、联系方式
-- **导入导出** - JSON 文件格式，方便分享
-
-#### 现成工具
-
-项目提供了一些常用工具配置，位于 `agentTools/` 目录：
-
-| 文件                   | 功能                          | 额外依赖         |
-|------------------------|-------------------------------|------------------|
-| `random.json`          | 随机数生成                    | 无               |
-| `get_weather.json`     | 天气查询                      | 无               |
-| `fetch_webpage.json`   | 读取动态网页                  | PageWeave 服务   |
-| `search_web.json`      | 读取 Bing 搜索结果页          | PageWeave 服务   |
-| `deepseek_search.json` | DeepSeek 网页搜索，可附带正文 | DeepSeek API Key |
-| `deepseek_fetch.json`  | 读取网页并返回 Markdown 正文  | DeepSeek API Key |
-
-导入方法：
-
-1. 管理后台 → 自定义工具 → 导入
-2. 上传 JSON 文件
-
-以上工具均为可导入的 Lua 自定义工具，无需修改或重新编译主程序。
-DeepSeek 工具导入后需在脚本顶部填写 `api_key`，不依赖 PageWeave；单次输出最多 20000 个字符，超出会截断并提示。
-详见 [DeepSeek 工具说明](docs/TOOLS.md#deepseek-网页工具)。
-
-PageWeave 网页读取和搜索工具使用 Lua 异步请求，默认连接 `http://172.31.100.240:7779/extract`；
-可修改脚本中的 `endpoint` 调整地址。缺少协议的网址自动补全 `https://`，其他协议会被拒绝。运行环境不需要 Python。
-已有同名工具需编辑更新或删除后重新导入，仓库文件不会自动覆盖 `data/tools/` 里的脚本。参数和运行说明见[工具文档](docs/TOOLS.md#pageweave-网页工具)。
-
-### 配置 Embedding（可选）
-
-1. 准备 OpenAI 兼容的 Embedding 服务（如硅基流动、OpenAI）
-2. 管理后台 → LLM配置 → Embedding，填写 API 配置
-
-配置后，本批待整理条目与召回的长期记忆合并后自动向量化入库；每条消息入库时后台召回相关长期记忆并注入回复上下文，也可通过
-`recall_memory` 工具按余弦相似度主动查询。未配置时长期记忆停用，外号仍可更新，历史待迁移内容保留。
-
-### 图片与动图识别
-
-当自动图片描述不足以回答细节问题时，Executor 可调用 `ask_images`，将具体问题与真实图片一起发送给“图片识别”模型。
-必填参数为 `question` 和非空的 `images` 数组，每项为 `{"message_id":"消息ID","image_index":0}`，支持当前会话的多图比较、文字提取与 GIF 抽帧问答。
-该工具不附带完整聊天上下文，不复用或覆盖通用图片描述缓存；答案返回 Executor，不直接发送消息。图片失效或模型不可用时明确返回错误，不以原有描述代替看图。
-
-图片识别会先下载媒体并按 SHA-256、视觉模型和提示词版本查询缓存。静态图片以 Base64 Data URL 提交视觉模型；GIF 会按播放时间抽取最多
-16 帧并一次性提交，超过 16 帧时保留首尾帧并均匀取样。消息和 Agent 上下文只保留识别结果，不会包含图片 URL 或 Base64 内容；管理员可用
-`/clearimagecache` 清除描述缓存。
-
----
-
-## 🛠️ 开发者指南
-
-本项目使用 **C++** 实现，Web 页面使用 **Vue 3**。
-
-通过 HTTP MCP 服务按需选择远程工具，而非一次向模型发送全部工具；服务用途描述在“MCP 服务”页编辑，
-查询分页、单次启用和本次回复启用上限在“执行配置”页设置。配置与限制见 [MCP 客户端文档](./docs/MCP.md)。默认不启用外部服务。
-
-本地构建、架构和调试见 [开发文档](./docs/DEVELOPMENT.md)；提交 Issue 或 Pull Request
-前请阅读 [参与贡献指南](./CONTRIBUTING.md)。
-
-## 贡献者
-
-项目由 [DreamDonghao](https://github.com/DreamDonghao) 发起，感谢所有参与开发和改进的贡献者。
+[DreamDonghao](https://github.com/DreamDonghao) started InSoulForge. Thank you to everyone who helps improve it.
 
 [![Contributors](https://contrib.rocks/image?repo=DreamDonghao/insoulforge)](https://github.com/DreamDonghao/insoulforge/graphs/contributors)
 
----
+## Disclaimer
 
-## 📄 许可证
+InSoulForge uses the OneBot protocol. It does not implement any messaging platform’s protocol or provide a way to connect directly to a messaging platform. You may only use a OneBot implementation that complies with applicable laws and regulations. By using InSoulForge, you acknowledge that you have read and understood these terms, agree to assume all resulting risks and consequences, and accept that the project bears no liability.
 
-本项目采用标准 [GNU Affero General Public License v3.0](https://www.gnu.org/licenses/agpl-3.0.html)（`AGPL-3.0-only`）开源。
+## License
 
-详见 [LICENSE](LICENSE)。
+InSoulForge is available under the [GNU Affero General Public License v3.0](https://www.gnu.org/licenses/agpl-3.0.html) (`AGPL-3.0-only`). See [LICENSE](LICENSE).
